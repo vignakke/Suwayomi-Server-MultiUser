@@ -178,9 +178,6 @@ object SyncManager {
                 ChapterTable.update({ ChapterTable.isSyncing eq true }) {
                     it[isSyncing] = false
                 }
-                CategoryTable.update({ CategoryTable.isSyncing eq true }) {
-                    it[isSyncing] = false
-                }
             }
 
             val backupFlags =

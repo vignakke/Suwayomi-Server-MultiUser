@@ -39,15 +39,16 @@ import suwayomi.tachidesk.global.impl.KcefWebView.Companion.toCefCookie
 import suwayomi.tachidesk.global.impl.sync.SyncManager
 import suwayomi.tachidesk.graphql.types.DatabaseType
 import suwayomi.tachidesk.i18n.LocalizationHelper
-import suwayomi.tachidesk.manga.impl.backup.proto.ProtoBackupExport
 import suwayomi.tachidesk.manga.impl.download.DownloadManager
 import suwayomi.tachidesk.manga.impl.extension.ExtensionStoreService
 import suwayomi.tachidesk.manga.impl.update.IUpdater
 import suwayomi.tachidesk.manga.impl.update.Updater
 import suwayomi.tachidesk.manga.impl.util.lang.renameTo
+import suwayomi.tachidesk.server.database.LegacyUserStateMigrator
 import suwayomi.tachidesk.server.database.databaseUp
 import suwayomi.tachidesk.server.generated.BuildConfig
 import suwayomi.tachidesk.server.settings.SettingsRegistry
+import suwayomi.tachidesk.server.user.IdentityService
 import suwayomi.tachidesk.server.util.AppMutex.handleAppMutex
 import suwayomi.tachidesk.server.util.CEFManager
 import suwayomi.tachidesk.server.util.ConfigTypeRegistration
@@ -217,6 +218,8 @@ fun migrateConfig(
 fun serverModule(applicationDirs: ApplicationDirs): Module =
     module {
         single { applicationDirs }
+        single { IdentityService() }
+        single { LegacyUserStateMigrator() }
         single<IUpdater> { Updater() }
         single<JsonMapper> { JavalinJackson3() }
     }
@@ -391,7 +394,9 @@ fun applicationSetup() {
 
     runMigrations(applicationDirs)
 
-    databaseUp()
+    if (databaseUp()) {
+        bootstrapLegacyAdmin()
+    }
 
     try {
         LocalSource.register()
@@ -420,7 +425,9 @@ fun applicationSetup() {
             logger.info {
                 "Database changed - type=$databaseType url=$databaseUrl, username=[REDACTED], password=[REDACTED], hikaricp=$hikariCp"
             }
-            databaseUp()
+            if (databaseUp()) {
+                bootstrapLegacyAdmin()
+            }
 
             LocalSource.register()
         },
@@ -504,17 +511,7 @@ fun applicationSetup() {
     // AES/CBC/PKCS7Padding Cypher provider for zh.copymanga
     Security.addProvider(BouncyCastleProvider())
 
-    // start automated global updates
-    val updater = Injekt.get<IUpdater>()
-    (updater as Updater).scheduleUpdateTask()
-
     // start automated backups
-    ProtoBackupExport.scheduleAutomatedBackupTask()
-
-    // start DownloadManager and restore + resume downloads
-    DownloadManager.restoreAndResumeDownloads()
-
-    SyncManager.scheduleSyncTask()
 
     // asynchronously initialize CEF
     GlobalScope.launch {
@@ -528,4 +525,28 @@ fun applicationSetup() {
         },
         ignoreInitialValue = false,
     )
+}
+
+private fun bootstrapLegacyAdmin() {
+    val password = serverConfig.authPassword.value.toCharArray()
+    try {
+        bootstrapLegacyAdminAndState(
+            Injekt.get(),
+            Injekt.get(),
+            serverConfig.authUsername.value,
+            password,
+        )
+    } finally {
+        password.fill('\u0000')
+    }
+}
+
+internal fun bootstrapLegacyAdminAndState(
+    identityService: IdentityService,
+    stateMigrator: LegacyUserStateMigrator,
+    username: String,
+    password: CharArray,
+) {
+    identityService.bootstrapLegacyAdmin(username, password)
+    stateMigrator.migrate()
 }

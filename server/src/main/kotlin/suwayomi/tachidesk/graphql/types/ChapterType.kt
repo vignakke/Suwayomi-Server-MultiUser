@@ -10,11 +10,14 @@ package suwayomi.tachidesk.graphql.types
 import com.expediagroup.graphql.server.extensions.getValueFromDataLoader
 import graphql.schema.DataFetchingEnvironment
 import org.jetbrains.exposed.v1.core.ResultRow
+import suwayomi.tachidesk.graphql.dataLoaders.clearPersonalDataLoader
+import suwayomi.tachidesk.graphql.dataLoaders.getPersonalValueFromDataLoader
 import suwayomi.tachidesk.graphql.server.primitives.Cursor
 import suwayomi.tachidesk.graphql.server.primitives.Edge
 import suwayomi.tachidesk.graphql.server.primitives.Node
 import suwayomi.tachidesk.graphql.server.primitives.NodeList
 import suwayomi.tachidesk.graphql.server.primitives.PageInfo
+import suwayomi.tachidesk.manga.impl.user.ChapterState
 import suwayomi.tachidesk.manga.model.dataclass.ChapterDataClass
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import java.util.concurrent.CompletableFuture
@@ -49,14 +52,21 @@ class ChapterType(
             mangaId: Int,
             dataFetchingEnvironment: DataFetchingEnvironment,
         ) {
-            dataFetchingEnvironment.getDataLoader<Int, ChapterType>("ChapterDataLoader")?.clear(chapterId)
-            dataFetchingEnvironment.getDataLoader<Int, ChapterNodeList>("ChaptersForMangaDataLoader")?.clear(mangaId)
+            dataFetchingEnvironment.clearPersonalDataLoader<Int>("ChapterDataLoader", chapterId)
+            dataFetchingEnvironment.clearPersonalDataLoader<Int>("ChaptersForMangaDataLoader", mangaId)
             dataFetchingEnvironment.getDataLoader<Int, Int>("DownloadedChapterCountForMangaDataLoader")?.clear(mangaId)
-            dataFetchingEnvironment.getDataLoader<Int, ChapterType>("LastReadChapterForMangaDataLoader")?.clear(mangaId)
+            dataFetchingEnvironment.clearPersonalDataLoader<Int>("UnreadChapterCountForMangaDataLoader", mangaId)
+            dataFetchingEnvironment.clearPersonalDataLoader<Int>("BookmarkedChapterCountForMangaDataLoader", mangaId)
+            dataFetchingEnvironment.clearPersonalDataLoader<Int>("LastReadChapterForMangaDataLoader", mangaId)
+            dataFetchingEnvironment.clearPersonalDataLoader<Int>("LatestReadChapterForMangaDataLoader", mangaId)
+            dataFetchingEnvironment.clearPersonalDataLoader<Int>("FirstUnreadChapterForMangaDataLoader", mangaId)
         }
     }
 
-    constructor(row: ResultRow) : this(
+    constructor(
+        row: ResultRow,
+        state: ChapterState = ChapterState(row[ChapterTable.id].value),
+    ) : this(
         row[ChapterTable.id].value,
         row[ChapterTable.url],
         row[ChapterTable.name],
@@ -64,10 +74,10 @@ class ChapterType(
         row[ChapterTable.chapter_number],
         row[ChapterTable.scanlator],
         row[ChapterTable.manga].value,
-        row[ChapterTable.isRead],
-        row[ChapterTable.isBookmarked],
-        row[ChapterTable.lastPageRead],
-        row[ChapterTable.lastReadAt],
+        state.isRead,
+        state.isBookmarked,
+        state.lastPageRead,
+        state.lastReadAt,
         row[ChapterTable.sourceOrder],
         row[ChapterTable.realUrl],
         row[ChapterTable.fetchedAt],
@@ -76,7 +86,10 @@ class ChapterType(
 //        transaction { ChapterTable.selectAll().where { Manga eq chapterEntry[manga].value }.count().toInt() },
     )
 
-    constructor(dataClass: ChapterDataClass) : this(
+    constructor(
+        dataClass: ChapterDataClass,
+        state: ChapterState = ChapterState(dataClass.id),
+    ) : this(
         dataClass.id,
         dataClass.url,
         dataClass.name,
@@ -84,10 +97,10 @@ class ChapterType(
         dataClass.chapterNumber,
         dataClass.scanlator,
         dataClass.mangaId,
-        dataClass.read,
-        dataClass.bookmarked,
-        dataClass.lastPageRead,
-        dataClass.lastReadAt,
+        state.isRead,
+        state.isBookmarked,
+        state.lastPageRead,
+        state.lastReadAt,
         dataClass.index,
         dataClass.realUrl,
         dataClass.fetchedAt,
@@ -96,7 +109,7 @@ class ChapterType(
     )
 
     fun manga(dataFetchingEnvironment: DataFetchingEnvironment): CompletableFuture<MangaType> =
-        dataFetchingEnvironment.getValueFromDataLoader<Int, MangaType>("MangaDataLoader", mangaId)
+        dataFetchingEnvironment.getPersonalValueFromDataLoader("MangaDataLoader", mangaId)
 
     fun meta(dataFetchingEnvironment: DataFetchingEnvironment): CompletableFuture<List<ChapterMetaType>> =
         dataFetchingEnvironment.getValueFromDataLoader<Int, List<ChapterMetaType>>("ChapterMetaDataLoader", id)

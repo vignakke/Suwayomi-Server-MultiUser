@@ -3,19 +3,26 @@
 package suwayomi.tachidesk.graphql.mutations
 
 import eu.kanade.tachiyomi.source.local.LocalSource
+import graphql.schema.DataFetchingEnvironment
 import io.javalin.http.UploadedFile
+import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.neq
+import org.jetbrains.exposed.v1.jdbc.deleteWhere
+import org.jetbrains.exposed.v1.jdbc.insert
+import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import suwayomi.tachidesk.graphql.directives.RequireAuth
+import suwayomi.tachidesk.graphql.server.requireAdmin
 import suwayomi.tachidesk.graphql.types.ExtensionStoreType
 import suwayomi.tachidesk.graphql.types.ExtensionType
 import suwayomi.tachidesk.manga.impl.extension.Extension
 import suwayomi.tachidesk.manga.impl.extension.ExtensionsList
 import suwayomi.tachidesk.manga.model.table.ExtensionStoreTable
 import suwayomi.tachidesk.manga.model.table.ExtensionTable
+import suwayomi.tachidesk.manga.model.table.PublishedExtensionTable
 import suwayomi.tachidesk.server.JavalinSetup.future
 import java.util.concurrent.CompletableFuture
 
@@ -80,7 +87,11 @@ class ExtensionMutation {
     }
 
     @RequireAuth
-    fun updateExtension(input: UpdateExtensionInput): CompletableFuture<UpdateExtensionPayload?> {
+    fun updateExtension(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: UpdateExtensionInput,
+    ): CompletableFuture<UpdateExtensionPayload?> {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId, id, patch) = input
 
         return future {
@@ -103,7 +114,11 @@ class ExtensionMutation {
     }
 
     @RequireAuth
-    fun updateExtensions(input: UpdateExtensionsInput): CompletableFuture<UpdateExtensionsPayload?> {
+    fun updateExtensions(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: UpdateExtensionsInput,
+    ): CompletableFuture<UpdateExtensionsPayload?> {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId, ids, patch) = input
 
         return future {
@@ -135,7 +150,11 @@ class ExtensionMutation {
     )
 
     @RequireAuth
-    fun fetchExtensions(input: FetchExtensionsInput): CompletableFuture<FetchExtensionsPayload?> {
+    fun fetchExtensions(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: FetchExtensionsInput,
+    ): CompletableFuture<FetchExtensionsPayload?> {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId) = input
 
         return future {
@@ -175,7 +194,11 @@ class ExtensionMutation {
     )
 
     @RequireAuth
-    fun installExternalExtension(input: InstallExternalExtensionInput): CompletableFuture<InstallExternalExtensionPayload?> {
+    fun installExternalExtension(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: InstallExternalExtensionInput,
+    ): CompletableFuture<InstallExternalExtensionPayload?> {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId, extensionFile) = input
 
         return future {
@@ -189,5 +212,113 @@ class ExtensionMutation {
                 extension = ExtensionType(dbExtension),
             )
         }
+    }
+
+    data class PublishExtensionsInput(
+        val clientMutationId: String? = null,
+        val ids: List<String>,
+    )
+
+    data class PublishExtensionsPayload(
+        val clientMutationId: String?,
+        val extensions: List<ExtensionType>,
+    )
+
+    data class PublishExtensionInput(
+        val clientMutationId: String? = null,
+        val id: String,
+    )
+
+    data class PublishExtensionPayload(
+        val clientMutationId: String?,
+        val extension: ExtensionType,
+    )
+
+    @RequireAuth
+    fun publishExtension(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: PublishExtensionInput,
+    ): PublishExtensionPayload {
+        val result = publishExtensions(dataFetchingEnvironment, PublishExtensionsInput(input.clientMutationId, listOf(input.id)))
+        return PublishExtensionPayload(result.clientMutationId, result.extensions.single())
+    }
+
+    @RequireAuth
+    fun publishExtensions(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: PublishExtensionsInput,
+    ): PublishExtensionsPayload {
+        val administratorId = dataFetchingEnvironment.requireAdmin()
+        val extensions =
+            transaction {
+                val rows =
+                    ExtensionTable
+                        .selectAll()
+                        .where { (ExtensionTable.pkgName inList input.ids) and (ExtensionTable.isInstalled eq true) }
+                        .toList()
+                require(rows.size == input.ids.distinct().size) { "Only installed extensions can be published" }
+                val publishedIds =
+                    PublishedExtensionTable
+                        .select(PublishedExtensionTable.extension)
+                        .where { PublishedExtensionTable.extension inList rows.map { it[ExtensionTable.id] } }
+                        .map { it[PublishedExtensionTable.extension] }
+                        .toSet()
+                rows.forEach { row ->
+                    if (row[ExtensionTable.id] in publishedIds) return@forEach
+                    PublishedExtensionTable.insert {
+                        it[extension] = row[ExtensionTable.id]
+                        it[publishedAt] = System.currentTimeMillis()
+                        it[publishedBy] = administratorId
+                    }
+                }
+                rows.map(::ExtensionType)
+            }
+        clearPublicationLoaders(dataFetchingEnvironment)
+        return PublishExtensionsPayload(input.clientMutationId, extensions)
+    }
+
+    data class UnpublishExtensionsInput(
+        val clientMutationId: String? = null,
+        val ids: List<String>,
+    )
+
+    @RequireAuth
+    fun unpublishExtension(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: PublishExtensionInput,
+    ): PublishExtensionPayload {
+        val result = unpublishExtensions(dataFetchingEnvironment, UnpublishExtensionsInput(input.clientMutationId, listOf(input.id)))
+        return PublishExtensionPayload(result.clientMutationId, result.extensions.single())
+    }
+
+    @RequireAuth
+    fun unpublishExtensions(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: UnpublishExtensionsInput,
+    ): PublishExtensionsPayload {
+        dataFetchingEnvironment.requireAdmin()
+        val extensions =
+            transaction {
+                val rows = ExtensionTable.selectAll().where { ExtensionTable.pkgName inList input.ids }.toList()
+                val extensionIds = rows.map { it[ExtensionTable.id] }
+                PublishedExtensionTable.deleteWhere { PublishedExtensionTable.extension inList extensionIds }
+                rows.map(::ExtensionType)
+            }
+        clearPublicationLoaders(dataFetchingEnvironment)
+        return PublishExtensionsPayload(input.clientMutationId, extensions)
+    }
+
+    private fun clearPublicationLoaders(dataFetchingEnvironment: DataFetchingEnvironment) {
+        listOf(
+            "ExtensionDataLoader",
+            "ExtensionForSourceDataLoader",
+            "SourcesForExtensionDataLoader",
+            "ExtensionsForExtensionStore",
+            "SourceDataLoader",
+            "MangaDataLoader",
+            "MangaForSourceDataLoader",
+            "ChapterDataLoader",
+            "ChaptersForMangaDataLoader",
+        ).forEach { dataFetchingEnvironment.getDataLoader<Any, Any>(it)?.clearAll() }
     }
 }

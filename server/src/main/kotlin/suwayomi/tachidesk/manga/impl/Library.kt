@@ -33,27 +33,9 @@ object Library {
         val manga = getManga(mangaId)
         if (!manga.inLibrary) {
             transaction {
-                val defaultCategories =
-                    CategoryTable
-                        .selectAll()
-                        .where {
-                            (CategoryTable.isDefault eq true) and
-                                (CategoryTable.id neq Category.DEFAULT_CATEGORY_ID)
-                        }.toList()
-                val existingCategories = CategoryMangaTable.selectAll().where { CategoryMangaTable.manga eq mangaId }.toList()
-
                 MangaTable.update({ MangaTable.id eq manga.id }) {
                     it[inLibrary] = true
                     it[inLibraryAt] = Instant.now().epochSecond
-                }
-
-                if (existingCategories.isEmpty()) {
-                    defaultCategories.forEach { category ->
-                        CategoryMangaTable.insert {
-                            it[CategoryMangaTable.category] = category[CategoryTable.id].value
-                            it[CategoryMangaTable.manga] = mangaId
-                        }
-                    }
                 }
             }.apply {
                 handleMangaThumbnail(mangaId, true)

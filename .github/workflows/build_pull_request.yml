@@ -25,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres
+        image: postgres:17
         env:
           POSTGRES_PASSWORD: postgres
         options: >-
@@ -98,6 +98,10 @@ jobs:
 
       - name: "Run tests"
         working-directory: master
+        env:
+          SUWAYOMI_TEST_POSTGRES_URL: jdbc:postgresql://localhost:5432/postgres
+          SUWAYOMI_TEST_POSTGRES_USER: postgres
+          SUWAYOMI_TEST_POSTGRES_PASSWORD: postgres
         run: ./gradlew test --stacktrace
 
   check_docs:
@@ -121,4 +125,3 @@ jobs:
           if [ -n "$f" ]; then
             exit 1
           fi
-

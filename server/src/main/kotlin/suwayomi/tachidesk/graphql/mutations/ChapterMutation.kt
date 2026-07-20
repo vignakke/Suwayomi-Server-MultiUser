@@ -3,6 +3,7 @@
 package suwayomi.tachidesk.graphql.mutations
 
 import com.expediagroup.graphql.generator.annotations.GraphQLDeprecated
+import graphql.schema.DataFetchingEnvironment
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
 import org.jetbrains.exposed.v1.core.LikePattern
@@ -21,17 +22,23 @@ import org.jetbrains.exposed.v1.jdbc.statements.toExecutable
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.jetbrains.exposed.v1.jdbc.update
 import suwayomi.tachidesk.graphql.directives.RequireAuth
+import suwayomi.tachidesk.graphql.server.authenticatedUser
+import suwayomi.tachidesk.graphql.server.requireAdmin
 import suwayomi.tachidesk.graphql.types.ChapterMetaType
 import suwayomi.tachidesk.graphql.types.ChapterType
 import suwayomi.tachidesk.graphql.types.MetaInput
 import suwayomi.tachidesk.graphql.types.SyncConflictInfoType
+import suwayomi.tachidesk.graphql.types.toChapterTypes
 import suwayomi.tachidesk.manga.impl.Chapter
 import suwayomi.tachidesk.manga.impl.Manga
 import suwayomi.tachidesk.manga.impl.chapter.getChapterDownloadReadyById
 import suwayomi.tachidesk.manga.impl.sync.KoreaderSyncService
+import suwayomi.tachidesk.manga.impl.user.ChapterStatePatch
+import suwayomi.tachidesk.manga.impl.user.UserChapterState
 import suwayomi.tachidesk.manga.model.table.ChapterMetaTable
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.server.JavalinSetup.future
+import suwayomi.tachidesk.server.user.ExtensionAccessPolicy
 import java.net.URLEncoder
 import java.time.Instant
 import java.util.concurrent.CompletableFuture
@@ -71,6 +78,7 @@ class ChapterMutation {
     )
 
     private fun updateChapters(
+        user: suwayomi.tachidesk.server.user.AuthenticatedUser,
         ids: List<Int>,
         patch: UpdateChapterPatch,
     ) {
@@ -78,62 +86,33 @@ class ChapterMutation {
             return
         }
 
-        transaction {
-            val chapterIdToPageCount =
-                if (patch.lastPageRead != null) {
-                    ChapterTable
-                        .select(ChapterTable.id, ChapterTable.pageCount)
-                        .where { ChapterTable.id inList ids }
-                        .associateBy(
-                            { it[ChapterTable.id].value },
-                            { it[ChapterTable.pageCount] },
-                        )
-                } else {
-                    emptyMap()
-                }
-            if (patch.isRead != null || patch.isBookmarked != null || patch.lastPageRead != null) {
-                val now = Instant.now().epochSecond
-
-                BatchUpdateStatement(ChapterTable)
-                    .apply {
-                        ids.forEach { chapterId ->
-                            addBatch(EntityID(chapterId, ChapterTable))
-                            patch.isRead?.also {
-                                this[ChapterTable.isRead] = it
-                            }
-                            patch.isBookmarked?.also {
-                                this[ChapterTable.isBookmarked] = it
-                            }
-                            patch.lastPageRead?.also {
-                                this[ChapterTable.lastPageRead] = it.coerceAtMost(chapterIdToPageCount[chapterId] ?: 0).coerceAtLeast(0)
-                                this[ChapterTable.lastReadAt] = now
-                            }
-                        }
-                    }.toExecutable()
-                    .execute(this@transaction)
-            }
-        }
-
-        // Sync with KoreaderSync when progress is updated
-        if (patch.lastPageRead != null || patch.isRead == true) {
-            GlobalScope.launch {
-                ids.forEach { chapterId ->
-                    KoreaderSyncService.pushProgress(chapterId)
-                }
-            }
-        }
+        UserChapterState().update(
+            user,
+            ids,
+            ChapterStatePatch(patch.isRead, patch.isBookmarked, patch.lastPageRead),
+        )
     }
 
     @RequireAuth
-    fun updateChapter(input: UpdateChapterInput): UpdateChapterPayload? {
+    fun updateChapter(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: UpdateChapterInput,
+    ): UpdateChapterPayload? {
         val (clientMutationId, id, patch) = input
 
-        updateChapters(listOf(id), patch)
+        val user = dataFetchingEnvironment.graphQlContext.authenticatedUser()
+        updateChapters(user, listOf(id), patch)
 
         val chapter =
             transaction {
-                ChapterType(ChapterTable.selectAll().where { ChapterTable.id eq id }.first())
+                ChapterTable
+                    .selectAll()
+                    .where { ChapterTable.id eq id }
+                    .toList()
+                    .toChapterTypes(user)
+                    .first()
             }
+        ChapterType.clearCacheFor(chapter.id, chapter.mangaId, dataFetchingEnvironment)
 
         return UpdateChapterPayload(
             clientMutationId = clientMutationId,
@@ -142,15 +121,24 @@ class ChapterMutation {
     }
 
     @RequireAuth
-    fun updateChapters(input: UpdateChaptersInput): UpdateChaptersPayload? {
+    fun updateChapters(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: UpdateChaptersInput,
+    ): UpdateChaptersPayload? {
         val (clientMutationId, ids, patch) = input
 
-        updateChapters(ids, patch)
+        val user = dataFetchingEnvironment.graphQlContext.authenticatedUser()
+        updateChapters(user, ids, patch)
 
         val chapters =
             transaction {
-                ChapterTable.selectAll().where { ChapterTable.id inList ids }.map { ChapterType(it) }
+                ChapterTable
+                    .selectAll()
+                    .where { ChapterTable.id inList ids }
+                    .toList()
+                    .toChapterTypes(user)
             }
+        chapters.forEach { ChapterType.clearCacheFor(it.id, it.mangaId, dataFetchingEnvironment) }
 
         return UpdateChaptersPayload(
             clientMutationId = clientMutationId,
@@ -170,8 +158,13 @@ class ChapterMutation {
 
     @RequireAuth
     @GraphQLDeprecated("Deprecated in Tachiyomix 1.6", ReplaceWith("fetchMangaAndChapters"))
-    fun fetchChapters(input: FetchChaptersInput): CompletableFuture<FetchChaptersPayload?> {
+    fun fetchChapters(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: FetchChaptersInput,
+    ): CompletableFuture<FetchChaptersPayload?> {
         val (clientMutationId, mangaId) = input
+        val user = dataFetchingEnvironment.graphQlContext.authenticatedUser()
+        ExtensionAccessPolicy.requireMangaAccess(user, mangaId)
 
         return future {
             Manga.updateMangaAndChapters(mangaId, updateManga = false)
@@ -182,7 +175,8 @@ class ChapterMutation {
                         .selectAll()
                         .where { ChapterTable.manga eq mangaId }
                         .orderBy(ChapterTable.sourceOrder)
-                        .map { ChapterType(it) }
+                        .toList()
+                        .toChapterTypes(user)
                 }
 
             FetchChaptersPayload(
@@ -203,7 +197,11 @@ class ChapterMutation {
     )
 
     @RequireAuth
-    fun setChapterMeta(input: SetChapterMetaInput): SetChapterMetaPayload? {
+    fun setChapterMeta(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: SetChapterMetaInput,
+    ): SetChapterMetaPayload? {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId, meta) = input
 
         Chapter.modifyChapterMeta(meta.chapterId, meta.key, meta.value)
@@ -224,8 +222,13 @@ class ChapterMutation {
     )
 
     @RequireAuth
-    fun deleteChapterMeta(input: DeleteChapterMetaInput): DeleteChapterMetaPayload? {
+    fun deleteChapterMeta(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: DeleteChapterMetaInput,
+    ): DeleteChapterMetaPayload? {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId, chapterId, key) = input
+        val user = dataFetchingEnvironment.graphQlContext.authenticatedUser()
 
         val (meta, chapter) =
             transaction {
@@ -239,7 +242,12 @@ class ChapterMutation {
 
                 val chapter =
                     transaction {
-                        ChapterType(ChapterTable.selectAll().where { ChapterTable.id eq chapterId }.first())
+                        ChapterTable
+                            .selectAll()
+                            .where { ChapterTable.id eq chapterId }
+                            .toList()
+                            .toChapterTypes(user)
+                            .first()
                     }
 
                 if (meta != null) {
@@ -269,8 +277,13 @@ class ChapterMutation {
     )
 
     @RequireAuth
-    fun setChapterMetas(input: SetChapterMetasInput): SetChapterMetasPayload? {
+    fun setChapterMetas(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: SetChapterMetasInput,
+    ): SetChapterMetasPayload? {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId, items) = input
+        val user = dataFetchingEnvironment.graphQlContext.authenticatedUser()
 
         val metaByChapterId =
             items
@@ -297,7 +310,8 @@ class ChapterMutation {
                     ChapterTable
                         .selectAll()
                         .where { ChapterTable.id inList allChapterIds }
-                        .map { ChapterType(it) }
+                        .toList()
+                        .toChapterTypes(user)
                         .distinctBy { it.id }
 
                 updatedMetas to chapters
@@ -324,8 +338,13 @@ class ChapterMutation {
     )
 
     @RequireAuth
-    fun deleteChapterMetas(input: DeleteChapterMetasInput): DeleteChapterMetasPayload? {
+    fun deleteChapterMetas(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: DeleteChapterMetasInput,
+    ): DeleteChapterMetasPayload? {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId, items) = input
+        val user = dataFetchingEnvironment.graphQlContext.authenticatedUser()
 
         items.forEach { item ->
             require(!item.keys.isNullOrEmpty() || !item.prefixes.isNullOrEmpty()) {
@@ -375,7 +394,8 @@ class ChapterMutation {
                 ChapterTable
                     .selectAll()
                     .where { ChapterTable.id inList allChapterIds }
-                    .map { ChapterType(it) }
+                    .toList()
+                    .toChapterTypes(user)
                     .distinctBy { it.id }
             }
 
@@ -403,40 +423,18 @@ class ChapterMutation {
     )
 
     @RequireAuth
-    fun fetchChapterPages(input: FetchChapterPagesInput): CompletableFuture<FetchChapterPagesPayload?> {
+    fun fetchChapterPages(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: FetchChapterPagesInput,
+    ): CompletableFuture<FetchChapterPagesPayload?> {
         val (clientMutationId, chapterId) = input
         val paramsMap = input.toParams()
+        val user = dataFetchingEnvironment.graphQlContext.authenticatedUser()
+        ExtensionAccessPolicy.requireChapterAccess(user, chapterId)
 
         return future {
-            var chapter = getChapterDownloadReadyById(chapterId)
-            val syncResult = KoreaderSyncService.checkAndPullProgress(chapter.id)
-            var syncConflictInfo: SyncConflictInfoType? = null
-
-            if (syncResult != null) {
-                if (syncResult.isConflict) {
-                    syncConflictInfo =
-                        SyncConflictInfoType(
-                            deviceName = syncResult.device,
-                            remotePage = syncResult.pageRead,
-                        )
-                }
-
-                if (syncResult.shouldUpdate) {
-                    // Update DB for SILENT and RECEIVE
-                    transaction {
-                        ChapterTable.update({ ChapterTable.id eq chapter.id }) {
-                            it[lastPageRead] = syncResult.pageRead
-                            it[lastReadAt] = syncResult.timestamp
-                        }
-                    }
-                }
-                // For PROMPT, SILENT, and RECEIVE, return the remote progress
-                chapter =
-                    chapter.copy(
-                        lastPageRead = if (syncResult.shouldUpdate) syncResult.pageRead else chapter.lastPageRead,
-                        lastReadAt = if (syncResult.shouldUpdate) syncResult.timestamp else chapter.lastReadAt,
-                    )
-            }
+            val chapter = getChapterDownloadReadyById(chapterId)
+            val state = UserChapterState().get(user, chapterId)
 
             val params =
                 buildString {
@@ -459,8 +457,8 @@ class ChapterMutation {
                     List(chapter.pageCount) { index ->
                         "/api/v1/manga/${chapter.mangaId}/chapter/${chapter.index}/page/${index}$params"
                     },
-                chapter = ChapterType(chapter),
-                syncConflict = syncConflictInfo,
+                chapter = ChapterType(chapter, state),
+                syncConflict = null,
             )
         }
     }

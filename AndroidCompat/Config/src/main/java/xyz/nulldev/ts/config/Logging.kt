@@ -93,7 +93,11 @@ fun initLoggerConfig(
     // logback logs to the console by default (at least when adding a console appender logs in the console are duplicated)
     logger.addAppender(createRollingFileAppender(context, "$appRootPath/logs", maxFiles, maxFileSize, maxTotalSize))
 
-    // set "kotlin exposed" log level
+    configureExposedSqlLogging()
+}
+
+fun configureExposedSqlLogging() {
+    // Exposed expands bound statement arguments at DEBUG, including credential hashes.
     setLogLevelFor("Exposed", Level.ERROR)
 }
 

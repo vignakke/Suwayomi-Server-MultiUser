@@ -9,8 +9,10 @@ package suwayomi.tachidesk.manga.controller
 
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 import suwayomi.tachidesk.manga.impl.Category
+import suwayomi.tachidesk.manga.impl.LegacyCategoryWriteDisabledException
 import suwayomi.tachidesk.manga.model.table.CategoryTable
 import suwayomi.tachidesk.test.ApplicationTest
 import suwayomi.tachidesk.test.clearTables
@@ -21,19 +23,8 @@ class CategoryControllerTest : ApplicationTest() {
         clearTables(
             CategoryTable,
         )
-        Category.createCategory("foo")
-        Category.createCategory("bar")
-        val cats = Category.getCategoryList()
-        val foo = cats.asSequence().filter { it.name == "foo" }.first()
-        val bar = cats.asSequence().filter { it.name == "bar" }.first()
-        assertEquals(0, foo.order)
-        assertEquals(1, bar.order)
-        Category.reorderCategory(1, 2)
-        val catsReordered = Category.getCategoryList()
-        val fooReordered = catsReordered.asSequence().filter { it.name == "foo" }.first()
-        val barReordered = catsReordered.asSequence().filter { it.name == "bar" }.first()
-        assertEquals(1, fooReordered.order)
-        assertEquals(0, barReordered.order)
+        assertThrows(LegacyCategoryWriteDisabledException::class.java) { Category.createCategory("foo") }
+        assertEquals(0, Category.getCategoryList().size)
     }
 
     @AfterEach

@@ -1,6 +1,8 @@
 package suwayomi.tachidesk.graphql.server.primitives
 
 import org.jetbrains.exposed.v1.core.Column
+import org.jetbrains.exposed.v1.core.Expression
+import org.jetbrains.exposed.v1.core.ExpressionWithColumnType
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
@@ -13,7 +15,7 @@ import org.jetbrains.exposed.v1.jdbc.Query
 import org.jetbrains.exposed.v1.jdbc.andWhere
 
 interface OrderBy<T> {
-    val column: Column<*>
+    val column: Expression<*>
 
     fun asCursor(type: T): Cursor
 
@@ -67,7 +69,7 @@ fun <T> Query.applyBeforeAfter(
 
 @JvmName("greaterNotUniqueIntKey")
 fun <T : Comparable<T>> greaterNotUnique(
-    column: Column<T>,
+    column: ExpressionWithColumnType<T>,
     idColumn: Column<EntityID<Int>>,
     cursor: Cursor,
     toValue: (String) -> T,
@@ -75,7 +77,7 @@ fun <T : Comparable<T>> greaterNotUnique(
 
 @JvmName("greaterNotUniqueLongKey")
 fun <T : Comparable<T>> greaterNotUnique(
-    column: Column<T>,
+    column: ExpressionWithColumnType<T>,
     idColumn: Column<EntityID<Long>>,
     cursor: Cursor,
     toValue: (String) -> T,
@@ -89,7 +91,7 @@ fun greaterNotUnique(
 ): Op<Boolean> = greaterNotUniqueImpl(column, idColumn, cursor, String::toInt, String::toInt)
 
 private fun <K : Comparable<K>, V : Comparable<V>> greaterNotUniqueImpl(
-    column: Column<V>,
+    column: ExpressionWithColumnType<V>,
     idColumn: Column<EntityID<K>>,
     cursor: Cursor,
     toKey: (String) -> K,
@@ -127,7 +129,7 @@ fun <T : Comparable<T>> greaterNotUnique(
 
 @JvmName("lessNotUniqueIntKey")
 fun <T : Comparable<T>> lessNotUnique(
-    column: Column<T>,
+    column: ExpressionWithColumnType<T>,
     idColumn: Column<EntityID<Int>>,
     cursor: Cursor,
     toValue: (String) -> T,
@@ -135,7 +137,7 @@ fun <T : Comparable<T>> lessNotUnique(
 
 @JvmName("lessNotUniqueLongKey")
 fun <T : Comparable<T>> lessNotUnique(
-    column: Column<T>,
+    column: ExpressionWithColumnType<T>,
     idColumn: Column<EntityID<Long>>,
     cursor: Cursor,
     toValue: (String) -> T,
@@ -149,7 +151,7 @@ fun lessNotUnique(
 ): Op<Boolean> = lessNotUniqueImpl(column, idColumn, cursor, String::toInt, String::toInt)
 
 private fun <K : Comparable<K>, V : Comparable<V>> lessNotUniqueImpl(
-    column: Column<V>,
+    column: ExpressionWithColumnType<V>,
     idColumn: Column<EntityID<K>>,
     cursor: Cursor,
     toKey: (String) -> K,

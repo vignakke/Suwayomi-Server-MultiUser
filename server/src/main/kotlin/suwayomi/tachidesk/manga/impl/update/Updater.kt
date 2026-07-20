@@ -6,10 +6,8 @@ import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.BufferOverflow
@@ -37,13 +35,10 @@ import suwayomi.tachidesk.manga.model.dataclass.IncludeOrExclude
 import suwayomi.tachidesk.manga.model.dataclass.MangaDataClass
 import suwayomi.tachidesk.manga.model.table.MangaStatus
 import suwayomi.tachidesk.server.serverConfig
-import suwayomi.tachidesk.util.HAScheduler
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
-import java.util.Date
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.absoluteValue
-import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 
 @OptIn(FlowPreview::class)
@@ -90,10 +85,7 @@ class Updater : IUpdater {
     private val lastAutomatedUpdateKey = "lastAutomatedGlobalUpdate"
     private val preferences = Injekt.get<Application>().getSharedPreferences("server_util", Context.MODE_PRIVATE)
 
-    private var currentUpdateTaskId = ""
-
     init {
-        serverConfig.subscribeTo(serverConfig.globalUpdateInterval, ::scheduleUpdateTask)
         serverConfig.subscribeTo(
             serverConfig.maxSourcesInParallel,
             { newMaxPermits ->
@@ -127,64 +119,6 @@ class Updater : IUpdater {
 
     override fun deleteLastAutomatedUpdateTimestamp() {
         preferences.edit().remove(lastAutomatedUpdateKey).apply()
-    }
-
-    private fun autoUpdateTask() {
-        try {
-            val lastAutomatedUpdate = getLastAutomatedUpdateTimestamp()
-            saveLastAutomatedUpdateTimestamp()
-
-            if (getStatus().isRunning) {
-                logger.debug { "Global update is already in progress" }
-                return
-            }
-
-            logger.info {
-                "Trigger global update (interval= ${serverConfig.globalUpdateInterval.value}h, lastAutomatedUpdate= ${Date(
-                    lastAutomatedUpdate,
-                )})"
-            }
-            addCategoriesToUpdateQueue(Category.getCategoryList(), clear = true, forceAll = false)
-        } catch (e: Exception) {
-            logger.error(e) { "autoUpdateTask: failed due to" }
-        }
-    }
-
-    @OptIn(DelicateCoroutinesApi::class)
-    fun scheduleUpdateTask() {
-        HAScheduler.deschedule(currentUpdateTaskId)
-
-        val isAutoUpdateDisabled = serverConfig.globalUpdateInterval.value == 0.0
-        if (isAutoUpdateDisabled) {
-            return
-        }
-
-        val updateInterval = serverConfig.globalUpdateInterval.value.hours.inWholeMilliseconds
-        val lastAutomatedUpdate = getLastAutomatedUpdateTimestamp()
-        val isInitialScheduling = lastAutomatedUpdate == 0L
-
-        val timeToNextExecution =
-            if (!isInitialScheduling) {
-                (updateInterval - (System.currentTimeMillis() - lastAutomatedUpdate)).mod(updateInterval)
-            } else {
-                updateInterval
-            }
-
-        if (isInitialScheduling) {
-            saveLastAutomatedUpdateTimestamp()
-        }
-
-        val wasPreviousUpdateTriggered =
-            System.currentTimeMillis() - (
-                if (!isInitialScheduling) lastAutomatedUpdate else System.currentTimeMillis()
-            ) < updateInterval
-        if (!wasPreviousUpdateTriggered) {
-            GlobalScope.launch {
-                autoUpdateTask()
-            }
-        }
-
-        currentUpdateTaskId = HAScheduler.schedule(::autoUpdateTask, updateInterval, timeToNextExecution, "global-update")
     }
 
     private fun isRunning(): Boolean =

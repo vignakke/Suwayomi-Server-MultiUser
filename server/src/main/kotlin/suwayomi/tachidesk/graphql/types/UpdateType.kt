@@ -4,6 +4,7 @@ import com.expediagroup.graphql.generator.annotations.GraphQLDescription
 import com.expediagroup.graphql.generator.annotations.GraphQLIgnore
 import com.expediagroup.graphql.server.extensions.getValueFromDataLoader
 import graphql.schema.DataFetchingEnvironment
+import suwayomi.tachidesk.graphql.dataLoaders.getPersonalValueFromDataLoader
 import suwayomi.tachidesk.manga.impl.update.CategoryUpdateJob
 import suwayomi.tachidesk.manga.impl.update.CategoryUpdateStatus
 import suwayomi.tachidesk.manga.impl.update.JobStatus
@@ -81,7 +82,7 @@ class UpdateStatusType(
             }
         }
 
-        return dataFetchingEnvironment.getValueFromDataLoader<List<Int>, MangaNodeList>(
+        return dataFetchingEnvironment.getPersonalValueFromDataLoader(
             "MangaForIdsDataLoader",
             mangaIds,
         )
@@ -93,7 +94,7 @@ class UpdateStatusCategoryType(
     val categoryIds: List<Int>,
 ) {
     fun categories(dataFetchingEnvironment: DataFetchingEnvironment): CompletableFuture<CategoryNodeList> =
-        dataFetchingEnvironment.getValueFromDataLoader("CategoryForIdsDataLoader", categoryIds)
+        dataFetchingEnvironment.getPersonalValueFromDataLoader("CategoryForIdsDataLoader", categoryIds)
 }
 
 class LibraryUpdateStatus(
@@ -151,7 +152,7 @@ class MangaUpdateType(
             MangaType.clearCacheFor(manga.id, dataFetchingEnvironment)
         }
 
-        return dataFetchingEnvironment.getValueFromDataLoader("MangaDataLoader", manga.id)
+        return dataFetchingEnvironment.getPersonalValueFromDataLoader("MangaDataLoader", manga.id)
     }
 }
 

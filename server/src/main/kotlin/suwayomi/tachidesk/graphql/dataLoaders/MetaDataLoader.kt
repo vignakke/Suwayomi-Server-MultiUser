@@ -9,12 +9,13 @@ import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import suwayomi.tachidesk.global.model.table.GlobalMetaTable
+import suwayomi.tachidesk.graphql.server.authenticatedUser
 import suwayomi.tachidesk.graphql.types.CategoryMetaType
 import suwayomi.tachidesk.graphql.types.ChapterMetaType
 import suwayomi.tachidesk.graphql.types.GlobalMetaType
 import suwayomi.tachidesk.graphql.types.MangaMetaType
 import suwayomi.tachidesk.graphql.types.SourceMetaType
-import suwayomi.tachidesk.manga.model.table.CategoryMetaTable
+import suwayomi.tachidesk.manga.impl.user.UserCategories
 import suwayomi.tachidesk.manga.model.table.ChapterMetaTable
 import suwayomi.tachidesk.manga.model.table.MangaMetaTable
 import suwayomi.tachidesk.manga.model.table.SourceMetaTable
@@ -80,22 +81,23 @@ class MangaMetaDataLoader : KotlinDataLoader<Int, List<MangaMetaType>> {
         }
 }
 
-class CategoryMetaDataLoader : KotlinDataLoader<Int, List<CategoryMetaType>> {
+class CategoryMetaDataLoader : KotlinDataLoader<PersonalDataLoaderKey<Int>, List<CategoryMetaType>> {
     override val dataLoaderName = "CategoryMetaDataLoader"
 
-    override fun getDataLoader(graphQLContext: GraphQLContext): DataLoader<Int, List<CategoryMetaType>> =
-        DataLoaderFactory.newDataLoader<Int, List<CategoryMetaType>> { ids ->
+    override fun getDataLoader(graphQLContext: GraphQLContext): DataLoader<PersonalDataLoaderKey<Int>, List<CategoryMetaType>> =
+        DataLoaderFactory.newDataLoader { keys ->
             future {
-                transaction {
-                    addLogger(Slf4jSqlDebugLogger)
-                    val metasByRefId =
-                        CategoryMetaTable
-                            .selectAll()
-                            .where { CategoryMetaTable.ref inList ids }
-                            .map { CategoryMetaType(it) }
-                            .groupBy { it.categoryId }
-                    ids.map { metasByRefId[it].orEmpty() }
-                }
+                val repository = UserCategories()
+                val byKey =
+                    keys
+                        .groupBy { it.user }
+                        .flatMap { (user, userKeys) ->
+                            repository
+                                .metas(user, userKeys.map { it.value })
+                                .groupBy { it.categoryId }
+                                .let { metas -> userKeys.map { key -> key to metas[key.value].orEmpty().map(::CategoryMetaType) } }
+                        }.toMap()
+                keys.map { byKey[it].orEmpty() }
             }
         }
 }

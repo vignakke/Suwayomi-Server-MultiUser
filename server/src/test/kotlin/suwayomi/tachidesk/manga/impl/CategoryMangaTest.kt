@@ -7,8 +7,11 @@ package suwayomi.tachidesk.manga.impl
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import suwayomi.tachidesk.manga.impl.Category.DEFAULT_CATEGORY_ID
@@ -42,28 +45,8 @@ class CategoryMangaTest : ApplicationTest() {
             "Manga should have unread chapters",
         )
 
-        val categoryId = Category.createCategory("Old")
-        assertEquals(
-            0,
-            CategoryManga.getCategoryMangaList(categoryId).size,
-            "Newly created category shouldn't have any Mangas",
-        )
-        CategoryManga.addMangaToCategory(mangaId, categoryId)
-        assertEquals(
-            1,
-            CategoryManga.getCategoryMangaList(categoryId).size,
-            "Manga should been moved",
-        )
-        assertEquals(
-            10,
-            CategoryManga.getCategoryMangaList(categoryId)[0].unreadCount,
-            "Manga should keep it's unread count in moved category",
-        )
-        assertEquals(
-            0,
-            CategoryManga.getCategoryMangaList(DEFAULT_CATEGORY_ID).size,
-            "Manga shouldn't be member of default category after moving",
-        )
+        assertThrows(LegacyCategoryWriteDisabledException::class.java) { CategoryManga.addMangaToCategory(mangaId, 1) }
+        assertEquals(0, transaction { CategoryMangaTable.selectAll().count() })
     }
 
     @AfterEach

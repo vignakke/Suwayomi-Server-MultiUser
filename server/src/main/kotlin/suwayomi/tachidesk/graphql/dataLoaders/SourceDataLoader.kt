@@ -13,14 +13,17 @@ import org.dataloader.DataLoader
 import org.dataloader.DataLoaderFactory
 import org.jetbrains.exposed.v1.core.Slf4jSqlDebugLogger
 import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.jdbc.andWhere
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import suwayomi.tachidesk.graphql.server.authenticatedUser
 import suwayomi.tachidesk.graphql.types.SourceNodeList
 import suwayomi.tachidesk.graphql.types.SourceNodeList.Companion.toNodeList
 import suwayomi.tachidesk.graphql.types.SourceType
 import suwayomi.tachidesk.manga.model.table.ExtensionTable
 import suwayomi.tachidesk.manga.model.table.SourceTable
 import suwayomi.tachidesk.server.JavalinSetup.future
+import suwayomi.tachidesk.server.user.ExtensionAccessPolicy
 
 class SourceDataLoader : KotlinDataLoader<Long, SourceType> {
     override val dataLoaderName = "SourceDataLoader"
@@ -30,10 +33,10 @@ class SourceDataLoader : KotlinDataLoader<Long, SourceType> {
             future {
                 transaction {
                     addLogger(Slf4jSqlDebugLogger)
+                    val query = SourceTable.selectAll().where { SourceTable.id inList ids }
+                    ExtensionAccessPolicy.sourceAccess(graphQLContext.authenticatedUser())?.let { access -> query.andWhere { access } }
                     val source =
-                        SourceTable
-                            .selectAll()
-                            .where { SourceTable.id inList ids }
+                        query
                             .mapNotNull { SourceType(it) }
                             .associateBy { it.id }
                     ids.map { source[it] }
@@ -51,11 +54,14 @@ class SourcesForExtensionDataLoader : KotlinDataLoader<String, SourceNodeList> {
                 transaction {
                     addLogger(Slf4jSqlDebugLogger)
 
-                    val sourcesByExtensionPkg =
+                    val query =
                         SourceTable
                             .innerJoin(ExtensionTable)
                             .selectAll()
                             .where { ExtensionTable.pkgName inList ids }
+                    ExtensionAccessPolicy.extensionAccess(graphQLContext.authenticatedUser())?.let { access -> query.andWhere { access } }
+                    val sourcesByExtensionPkg =
+                        query
                             .map { Pair(it[ExtensionTable.pkgName], SourceType(it)) }
                             .groupBy { it.first }
                             .mapValues { it.value.mapNotNull { pair -> pair.second } }

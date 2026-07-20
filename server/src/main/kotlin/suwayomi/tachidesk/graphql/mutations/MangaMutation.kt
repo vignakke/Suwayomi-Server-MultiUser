@@ -5,6 +5,7 @@ package suwayomi.tachidesk.graphql.mutations
 import com.expediagroup.graphql.generator.annotations.GraphQLDeprecated
 import com.expediagroup.graphql.server.extensions.toGraphQLError
 import graphql.execution.DataFetcherResult
+import graphql.schema.DataFetchingEnvironment
 import org.jetbrains.exposed.v1.core.LikePattern
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.and
@@ -15,22 +16,23 @@ import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
-import org.jetbrains.exposed.v1.jdbc.update
 import suwayomi.tachidesk.graphql.directives.RequireAuth
+import suwayomi.tachidesk.graphql.server.authenticatedUser
+import suwayomi.tachidesk.graphql.server.requireAdmin
 import suwayomi.tachidesk.graphql.types.ChapterType
 import suwayomi.tachidesk.graphql.types.MangaMetaType
 import suwayomi.tachidesk.graphql.types.MangaType
 import suwayomi.tachidesk.graphql.types.MetaInput
-import suwayomi.tachidesk.manga.impl.Library
+import suwayomi.tachidesk.graphql.types.toChapterTypes
+import suwayomi.tachidesk.graphql.types.toMangaTypes
 import suwayomi.tachidesk.manga.impl.Manga
-import suwayomi.tachidesk.manga.impl.update.IUpdater
+import suwayomi.tachidesk.manga.impl.user.UserLibrary
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.MangaMetaTable
 import suwayomi.tachidesk.manga.model.table.MangaTable
 import suwayomi.tachidesk.manga.model.table.toDataClass
 import suwayomi.tachidesk.server.JavalinSetup.future
-import uy.kohesive.injekt.injectLazy
-import java.time.Instant
+import suwayomi.tachidesk.server.user.ExtensionAccessPolicy
 import java.util.concurrent.CompletableFuture
 
 /**
@@ -39,8 +41,6 @@ import java.util.concurrent.CompletableFuture
  * - Delete read/all downloaded chapters
  */
 class MangaMutation {
-    private val updater: IUpdater by injectLazy()
-
     data class UpdateMangaPatch(
         val inLibrary: Boolean? = null,
     )
@@ -67,77 +67,73 @@ class MangaMutation {
         val patch: UpdateMangaPatch,
     )
 
-    private suspend fun updateMangas(
+    private fun updateMangas(
+        user: suwayomi.tachidesk.server.user.AuthenticatedUser,
         ids: List<Int>,
         patch: UpdateMangaPatch,
     ) {
-        transaction {
-            if (patch.inLibrary != null) {
-                MangaTable.update({ MangaTable.id inList ids }) { update ->
-                    patch.inLibrary.also {
-                        update[inLibrary] = it
-                        if (it) update[inLibraryAt] = Instant.now().epochSecond
-                    }
-                }
-            }
-        }.apply {
-            if (patch.inLibrary != null) {
-                transaction {
-                    // try to initialize uninitialized in library manga to ensure that the expected data is available (chapter list, metadata, ...)
-                    val mangas =
-                        transaction {
-                            MangaTable
-                                .selectAll()
-                                .where { (MangaTable.id inList ids) and (MangaTable.initialized eq false) }
-                                .map { MangaTable.toDataClass(it) }
-                        }
-
-                    updater.addMangasToQueue(mangas)
-                }
-
-                ids.forEach {
-                    Library.handleMangaThumbnail(it, patch.inLibrary)
-                }
-            }
+        when (patch.inLibrary) {
+            true -> UserLibrary().add(user, ids)
+            false -> UserLibrary().remove(user, ids)
+            null -> Unit
         }
     }
 
     @RequireAuth
-    fun updateManga(input: UpdateMangaInput): CompletableFuture<UpdateMangaPayload?> {
+    fun updateManga(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: UpdateMangaInput,
+    ): CompletableFuture<UpdateMangaPayload?> {
         val (clientMutationId, id, patch) = input
 
-        return future {
-            updateMangas(listOf(id), patch)
+        val user = dataFetchingEnvironment.graphQlContext.authenticatedUser()
+        updateMangas(user, listOf(id), patch)
+        MangaType.clearPersonalStateCacheFor(listOf(id), dataFetchingEnvironment)
 
-            val manga =
-                transaction {
-                    MangaType(MangaTable.selectAll().where { MangaTable.id eq id }.first())
-                }
+        val manga =
+            transaction {
+                MangaTable
+                    .selectAll()
+                    .where { MangaTable.id eq id }
+                    .toList()
+                    .toMangaTypes(user)
+                    .first()
+            }
 
+        return CompletableFuture.completedFuture(
             UpdateMangaPayload(
                 clientMutationId = clientMutationId,
                 manga = manga,
-            )
-        }
+            ),
+        )
     }
 
     @RequireAuth
-    fun updateMangas(input: UpdateMangasInput): CompletableFuture<UpdateMangasPayload?> {
+    fun updateMangas(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: UpdateMangasInput,
+    ): CompletableFuture<UpdateMangasPayload?> {
         val (clientMutationId, ids, patch) = input
 
-        return future {
-            updateMangas(ids, patch)
+        val user = dataFetchingEnvironment.graphQlContext.authenticatedUser()
+        updateMangas(user, ids, patch)
+        MangaType.clearPersonalStateCacheFor(ids, dataFetchingEnvironment)
 
-            val mangas =
-                transaction {
-                    MangaTable.selectAll().where { MangaTable.id inList ids }.map { MangaType(it) }
-                }
+        val mangas =
+            transaction {
+                MangaTable
+                    .selectAll()
+                    .where { MangaTable.id inList ids }
+                    .toList()
+                    .toMangaTypes(user)
+            }
 
+        return CompletableFuture.completedFuture(
             UpdateMangasPayload(
                 clientMutationId = clientMutationId,
                 mangas = mangas,
-            )
-        }
+            ),
+        )
     }
 
     data class FetchMangaInput(
@@ -152,8 +148,13 @@ class MangaMutation {
 
     @RequireAuth
     @GraphQLDeprecated("Deprecated in Tachiyomix 1.6", ReplaceWith("fetchMangaAndChapters"))
-    fun fetchManga(input: FetchMangaInput): CompletableFuture<FetchMangaPayload?> {
+    fun fetchManga(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: FetchMangaInput,
+    ): CompletableFuture<FetchMangaPayload?> {
         val (clientMutationId, id) = input
+        val user = dataFetchingEnvironment.graphQlContext.authenticatedUser()
+        ExtensionAccessPolicy.requireMangaAccess(user, id)
 
         return future {
             Manga.updateMangaAndChapters(id, updateChapters = false)
@@ -164,7 +165,7 @@ class MangaMutation {
                 }
             FetchMangaPayload(
                 clientMutationId = clientMutationId,
-                manga = MangaType(manga),
+                manga = listOf(manga).toMangaTypes(user).first(),
             )
         }
     }
@@ -183,8 +184,13 @@ class MangaMutation {
     )
 
     @RequireAuth
-    fun fetchMangaAndChapters(input: FetchMangaAndChaptersInput): CompletableFuture<DataFetcherResult<FetchMangaAndChaptersPayload?>> {
+    fun fetchMangaAndChapters(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: FetchMangaAndChaptersInput,
+    ): CompletableFuture<DataFetcherResult<FetchMangaAndChaptersPayload?>> {
         val (clientMutationId, id, fetchManga, fetchChapters) = input
+        val user = dataFetchingEnvironment.graphQlContext.authenticatedUser()
+        ExtensionAccessPolicy.requireMangaAccess(user, id)
 
         return future {
             val error =
@@ -207,7 +213,8 @@ class MangaMutation {
                             .selectAll()
                             .where { ChapterTable.manga eq id }
                             .orderBy(ChapterTable.sourceOrder)
-                            .map { ChapterType(it) },
+                            .toList()
+                            .toChapterTypes(user),
                     )
                 }
             @Suppress("UNCHECKED_CAST")
@@ -216,7 +223,7 @@ class MangaMutation {
                 .data(
                     FetchMangaAndChaptersPayload(
                         clientMutationId = clientMutationId,
-                        manga = MangaType(manga),
+                        manga = listOf(manga).toMangaTypes(user).first(),
                         chapters = chapters,
                     ),
                 ).also {
@@ -238,7 +245,11 @@ class MangaMutation {
     )
 
     @RequireAuth
-    fun setMangaMeta(input: SetMangaMetaInput): SetMangaMetaPayload? {
+    fun setMangaMeta(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: SetMangaMetaInput,
+    ): SetMangaMetaPayload? {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId, meta) = input
 
         Manga.modifyMangaMeta(meta.mangaId, meta.key, meta.value)
@@ -259,8 +270,13 @@ class MangaMutation {
     )
 
     @RequireAuth
-    fun deleteMangaMeta(input: DeleteMangaMetaInput): DeleteMangaMetaPayload? {
+    fun deleteMangaMeta(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: DeleteMangaMetaInput,
+    ): DeleteMangaMetaPayload? {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId, mangaId, key) = input
+        val user = dataFetchingEnvironment.graphQlContext.authenticatedUser()
 
         val (meta, manga) =
             transaction {
@@ -274,7 +290,12 @@ class MangaMutation {
 
                 val manga =
                     transaction {
-                        MangaType(MangaTable.selectAll().where { MangaTable.id eq mangaId }.first())
+                        MangaTable
+                            .selectAll()
+                            .where { MangaTable.id eq mangaId }
+                            .toList()
+                            .toMangaTypes(user)
+                            .first()
                     }
 
                 if (meta != null) {
@@ -304,8 +325,13 @@ class MangaMutation {
     )
 
     @RequireAuth
-    fun setMangaMetas(input: SetMangaMetasInput): SetMangaMetasPayload? {
+    fun setMangaMetas(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: SetMangaMetasInput,
+    ): SetMangaMetasPayload? {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId, items) = input
+        val user = dataFetchingEnvironment.graphQlContext.authenticatedUser()
 
         val metaByMangaId =
             items
@@ -332,7 +358,8 @@ class MangaMutation {
                     MangaTable
                         .selectAll()
                         .where { MangaTable.id inList allMangaIds }
-                        .map { MangaType(it) }
+                        .toList()
+                        .toMangaTypes(user)
                         .distinctBy { it.id }
 
                 updatedMetas to mangas
@@ -359,8 +386,13 @@ class MangaMutation {
     )
 
     @RequireAuth
-    fun deleteMangaMetas(input: DeleteMangaMetasInput): DeleteMangaMetasPayload? {
+    fun deleteMangaMetas(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: DeleteMangaMetasInput,
+    ): DeleteMangaMetasPayload? {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId, items) = input
+        val user = dataFetchingEnvironment.graphQlContext.authenticatedUser()
 
         items.forEach { item ->
             require(!item.keys.isNullOrEmpty() || !item.prefixes.isNullOrEmpty()) {
@@ -410,7 +442,8 @@ class MangaMutation {
                 MangaTable
                     .selectAll()
                     .where { MangaTable.id inList allMangaIds }
-                    .map { MangaType(it) }
+                    .toList()
+                    .toMangaTypes(user)
                     .distinctBy { it.id }
             }
 

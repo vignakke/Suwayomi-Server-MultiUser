@@ -7,6 +7,7 @@ import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
 import androidx.preference.MultiSelectListPreference
 import androidx.preference.SwitchPreferenceCompat
+import graphql.schema.DataFetchingEnvironment
 import org.jetbrains.exposed.v1.core.LikePattern
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.and
@@ -15,9 +16,13 @@ import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.like
 import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
+import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import org.jetbrains.exposed.v1.jdbc.update
 import suwayomi.tachidesk.graphql.directives.RequireAuth
+import suwayomi.tachidesk.graphql.server.authenticatedUser
+import suwayomi.tachidesk.graphql.server.requireAdmin
 import suwayomi.tachidesk.graphql.types.FilterChange
 import suwayomi.tachidesk.graphql.types.MangaType
 import suwayomi.tachidesk.graphql.types.MetaInput
@@ -25,6 +30,7 @@ import suwayomi.tachidesk.graphql.types.Preference
 import suwayomi.tachidesk.graphql.types.SourceMetaType
 import suwayomi.tachidesk.graphql.types.SourceType
 import suwayomi.tachidesk.graphql.types.preferenceOf
+import suwayomi.tachidesk.graphql.types.toMangaTypes
 import suwayomi.tachidesk.graphql.types.updateFilterList
 import suwayomi.tachidesk.manga.impl.MangaList.insertOrUpdate
 import suwayomi.tachidesk.manga.impl.Source
@@ -32,10 +38,44 @@ import suwayomi.tachidesk.manga.impl.util.source.GetSource
 import suwayomi.tachidesk.manga.model.table.MangaTable
 import suwayomi.tachidesk.manga.model.table.SourceMetaTable
 import suwayomi.tachidesk.manga.model.table.SourceTable
+import suwayomi.tachidesk.manga.model.table.UserSourceStateTable
 import suwayomi.tachidesk.server.JavalinSetup.future
+import suwayomi.tachidesk.server.user.ExtensionAccessPolicy
+import suwayomi.tachidesk.server.user.model.table.UserTable
 import java.util.concurrent.CompletableFuture
 
 class SourceMutation {
+    data class SetLastUsedSourceInput(
+        val sourceId: Long,
+    )
+
+    @RequireAuth
+    fun setLastUsedSource(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: SetLastUsedSourceInput,
+    ): Long {
+        val user = dataFetchingEnvironment.graphQlContext.authenticatedUser()
+        ExtensionAccessPolicy.requireSourceAccess(user, input.sourceId)
+        transaction {
+            UserTable
+                .selectAll()
+                .where { UserTable.id eq user.id }
+                .forUpdate()
+                .single()
+            val updated =
+                UserSourceStateTable.update({ UserSourceStateTable.user eq user.id }) {
+                    it[UserSourceStateTable.lastUsedSource] = input.sourceId
+                }
+            if (updated == 0) {
+                UserSourceStateTable.insert {
+                    it[UserSourceStateTable.user] = user.id
+                    it[UserSourceStateTable.lastUsedSource] = input.sourceId
+                }
+            }
+        }
+        return input.sourceId
+    }
+
     data class SetSourceMetaInput(
         val clientMutationId: String? = null,
         val meta: SourceMetaType,
@@ -47,7 +87,11 @@ class SourceMutation {
     )
 
     @RequireAuth
-    fun setSourceMeta(input: SetSourceMetaInput): SetSourceMetaPayload? {
+    fun setSourceMeta(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: SetSourceMetaInput,
+    ): SetSourceMetaPayload? {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId, meta) = input
 
         Source.modifyMeta(meta.sourceId, meta.key, meta.value)
@@ -68,7 +112,11 @@ class SourceMutation {
     )
 
     @RequireAuth
-    fun deleteSourceMeta(input: DeleteSourceMetaInput): DeleteSourceMetaPayload? {
+    fun deleteSourceMeta(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: DeleteSourceMetaInput,
+    ): DeleteSourceMetaPayload? {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId, sourceId, key) = input
 
         val (meta, source) =
@@ -117,7 +165,11 @@ class SourceMutation {
     )
 
     @RequireAuth
-    fun setSourceMetas(input: SetSourceMetasInput): SetSourceMetasPayload? {
+    fun setSourceMetas(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: SetSourceMetasInput,
+    ): SetSourceMetasPayload? {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId, items) = input
 
         val metaBySourceId =
@@ -172,7 +224,11 @@ class SourceMutation {
     )
 
     @RequireAuth
-    fun deleteSourceMetas(input: DeleteSourceMetasInput): DeleteSourceMetasPayload? {
+    fun deleteSourceMetas(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: DeleteSourceMetasInput,
+    ): DeleteSourceMetasPayload? {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId, items) = input
 
         items.forEach { item ->
@@ -252,8 +308,13 @@ class SourceMutation {
     )
 
     @RequireAuth
-    fun fetchSourceManga(input: FetchSourceMangaInput): CompletableFuture<FetchSourceMangaPayload?> {
+    fun fetchSourceManga(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: FetchSourceMangaInput,
+    ): CompletableFuture<FetchSourceMangaPayload?> {
         val (clientMutationId, sourceId, type, page, query, filters) = input
+        val user = dataFetchingEnvironment.graphQlContext.authenticatedUser()
+        ExtensionAccessPolicy.requireSourceAccess(user, sourceId)
 
         return future {
             val source = GetSource.getSourceOrNull(sourceId)!!
@@ -284,7 +345,8 @@ class SourceMutation {
                     MangaTable
                         .selectAll()
                         .where { MangaTable.id inList mangaIds }
-                        .map { MangaType(it) }
+                        .toList()
+                        .toMangaTypes(user)
                 }.sortedBy {
                     mangaIds.indexOf(it.id)
                 }
@@ -319,7 +381,11 @@ class SourceMutation {
     )
 
     @RequireAuth
-    fun updateSourcePreference(input: UpdateSourcePreferenceInput): UpdateSourcePreferencePayload? {
+    fun updateSourcePreference(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: UpdateSourcePreferenceInput,
+    ): UpdateSourcePreferencePayload? {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId, sourceId, change) = input
 
         Source.setSourcePreference(sourceId, change.position, "") { preference ->

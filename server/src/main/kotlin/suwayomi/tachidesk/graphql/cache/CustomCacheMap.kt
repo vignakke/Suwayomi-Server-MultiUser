@@ -2,13 +2,14 @@ package suwayomi.tachidesk.graphql.cache
 
 import org.dataloader.CacheMap
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 
 class CustomCacheMap<K : Any, V : Any> : CacheMap<K, V> {
-    private val cache: MutableMap<K, CompletableFuture<V>> = HashMap()
+    private val cache = ConcurrentHashMap<K, CompletableFuture<V>>()
 
     override fun containsKey(key: K): Boolean = cache.containsKey(key)
 
-    override fun get(key: K): CompletableFuture<V> = cache[key]!!
+    override fun get(key: K): CompletableFuture<V>? = cache[key]
 
     fun getKeys(): Collection<K> = cache.keys.toSet()
 
@@ -17,10 +18,7 @@ class CustomCacheMap<K : Any, V : Any> : CacheMap<K, V> {
     override fun putIfAbsentAtomically(
         key: K,
         value: CompletableFuture<V>,
-    ): CompletableFuture<V> {
-        cache[key] = value
-        return value
-    }
+    ): CompletableFuture<V>? = cache.putIfAbsent(key, value)
 
     override fun delete(key: K): CacheMap<K, V> {
         cache.remove(key)

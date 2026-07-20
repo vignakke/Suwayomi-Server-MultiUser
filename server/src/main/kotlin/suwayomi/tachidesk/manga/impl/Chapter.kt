@@ -38,6 +38,8 @@ import org.jetbrains.exposed.v1.jdbc.update
 import suwayomi.tachidesk.manga.impl.download.DownloadManager
 import suwayomi.tachidesk.manga.impl.download.DownloadManager.EnqueueInput
 import suwayomi.tachidesk.manga.impl.track.Track
+import suwayomi.tachidesk.manga.impl.user.CatalogStateLocks
+import suwayomi.tachidesk.manga.impl.user.UserChapterStateRemapper.remapAllUsers
 import suwayomi.tachidesk.manga.impl.util.source.GetSource.getSourceOrStub
 import suwayomi.tachidesk.manga.model.dataclass.ChapterDataClass
 import suwayomi.tachidesk.manga.model.dataclass.MangaChapterDataClass
@@ -47,6 +49,7 @@ import suwayomi.tachidesk.manga.model.table.ChapterMetaTable
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.MangaTable
 import suwayomi.tachidesk.manga.model.table.PageTable
+import suwayomi.tachidesk.manga.model.table.UserChapterStateTable
 import suwayomi.tachidesk.manga.model.table.toDataClass
 import suwayomi.tachidesk.server.serverConfig
 import java.time.Instant
@@ -140,6 +143,17 @@ object Chapter {
         mangaEntry: ResultRow,
         chapters: List<SChapter>,
         source: Source,
+    ): List<SChapter> =
+        CatalogStateLocks.withLocks(listOf(mangaEntry[MangaTable.id].value), emptyList()) {
+            transaction {
+                updateChapterListDatabaseLocked(mangaEntry, chapters, source)
+            }
+        }
+
+    private fun updateChapterListDatabaseLocked(
+        mangaEntry: ResultRow,
+        chapters: List<SChapter>,
+        source: Source,
     ): List<SChapter> {
         val currentLatestChapterNumber = Manga.getLatestChapter(mangaEntry[MangaTable.id].value)?.chapterNumber ?: 0f
         val numberOfCurrentChapters = getCountOfMangaChapters(mangaEntry[MangaTable.id].value)
@@ -200,9 +214,17 @@ object Chapter {
 
         val chaptersToInsert = mutableListOf<ChapterDataClass>() // do not yet have an ID from the database
         val chaptersToUpdate = mutableListOf<ChapterDataClass>()
+        val matchedChapterIds = mutableSetOf<Int>()
 
         uniqueChapters.reversed().forEachIndexed { index, fetchedChapter ->
-            val chapterEntry = chaptersInDb.find { it.url == fetchedChapter.url }
+            val chapterEntry =
+                chaptersInDb.find { it.url == fetchedChapter.url }
+                    ?: chaptersInDb.singleOrNull {
+                        fetchedChapter.chapter_number >= 0f &&
+                            it.chapterNumber == fetchedChapter.chapter_number &&
+                            it.scanlator?.ifBlank { null } == fetchedChapter.scanlator?.ifBlank { null }
+                    }
+            chapterEntry?.let { matchedChapterIds.add(it.id) }
 
             val chapterData =
                 ChapterDataClass.fromSChapter(
@@ -238,8 +260,6 @@ object Chapter {
         }
 
         val deletedChapterNumbers = TreeSet<Float>()
-        val deletedReadChapterNumbers = TreeSet<Float>()
-        val deletedBookmarkedChapterNumbers = TreeSet<Float>()
         val deletedDownloadedChapterNumberToChapter = mutableMapOf<Float, ChapterDataClass>()
         val deletedChapterNumberDateFetchMap = mutableMapOf<Float, Long>()
 
@@ -248,9 +268,7 @@ object Chapter {
 
         val chaptersIdsToDelete =
             chaptersInDb.mapNotNull { dbChapter ->
-                if (!chapterUrls.contains(dbChapter.url)) {
-                    if (dbChapter.read) deletedReadChapterNumbers.add(dbChapter.chapterNumber)
-                    if (dbChapter.bookmarked) deletedBookmarkedChapterNumbers.add(dbChapter.chapterNumber)
+                if (!chapterUrls.contains(dbChapter.url) && dbChapter.id !in matchedChapterIds) {
                     if (dbChapter.downloaded) deletedDownloadedChapterNumberToChapter[dbChapter.chapterNumber] = dbChapter
                     deletedChapterNumbers.add(dbChapter.chapterNumber)
                     deletedChapterNumberDateFetchMap[dbChapter.chapterNumber] = dbChapter.fetchedAt
@@ -261,13 +279,7 @@ object Chapter {
             }
 
         transaction {
-            // we got some clean up due
-            if (chaptersIdsToDelete.isNotEmpty()) {
-                DownloadManager.dequeue(chaptersIdsToDelete)
-                PageTable.deleteWhere { chapter inList chaptersIdsToDelete }
-                ChapterTable.deleteWhere { id inList chaptersIdsToDelete }
-            }
-
+            val remappedOldChapterIds = mutableSetOf<Int>()
             if (chaptersToInsert.isNotEmpty()) {
                 ChapterTable
                     .batchInsert(chaptersToInsert) { chapter ->
@@ -290,9 +302,6 @@ object Chapter {
 
                         // is recognized chapter number
                         if (chapter.chapterNumber >= 0f && chapter.chapterNumber in deletedChapterNumbers) {
-                            this[ChapterTable.isRead] = chapter.chapterNumber in deletedReadChapterNumbers
-                            this[ChapterTable.isBookmarked] = chapter.chapterNumber in deletedBookmarkedChapterNumbers
-
                             // Try to use the fetch date of the original entry to not pollute 'Updates' tab
                             deletedChapterNumberDateFetchMap[chapter.chapterNumber]?.let {
                                 this[ChapterTable.fetchedAt] = it
@@ -312,7 +321,39 @@ object Chapter {
                                 }
                             }
                         }
-                    }.forEach { insertedChapterIds.add(it[ChapterTable.id].value) }
+                    }.zip(chaptersToInsert)
+                    .forEach { (row, insertedChapter) ->
+                        val insertedId = row[ChapterTable.id].value
+                        insertedChapterIds.add(insertedId)
+                        val replacement =
+                            chaptersInDb.singleOrNull { oldChapter ->
+                                oldChapter.id in chaptersIdsToDelete &&
+                                    oldChapter.chapterNumber >= 0f &&
+                                    oldChapter.chapterNumber == insertedChapter.chapterNumber &&
+                                    oldChapter.scanlator?.ifBlank { null } == insertedChapter.scanlator?.ifBlank { null }
+                            }
+                        replacement?.let {
+                            remapAllUsers(it.id, insertedId)
+                            remappedOldChapterIds.add(it.id)
+                        }
+                    }
+            }
+
+            // A routine refresh only removes catalog rows after any stable chapter replacement has moved tenant state.
+            val statefulChapterIds =
+                if (chaptersIdsToDelete.isEmpty()) {
+                    emptySet()
+                } else {
+                    UserChapterStateTable
+                        .select(UserChapterStateTable.chapter)
+                        .where { UserChapterStateTable.chapter inList chaptersIdsToDelete }
+                        .mapTo(mutableSetOf()) { it[UserChapterStateTable.chapter].value }
+                }
+            val chapterIdsSafeToDelete = chaptersIdsToDelete.filter { it !in statefulChapterIds || it in remappedOldChapterIds }
+            if (chapterIdsSafeToDelete.isNotEmpty()) {
+                DownloadManager.dequeue(chapterIdsSafeToDelete)
+                PageTable.deleteWhere { chapter inList chapterIdsSafeToDelete }
+                ChapterTable.deleteWhere { id inList chapterIdsSafeToDelete }
             }
 
             if (chaptersToUpdate.isNotEmpty()) {
@@ -324,6 +365,7 @@ object Chapter {
                             val currentChapter = chaptersInDb.find { dbChapter -> dbChapter.id == it.id }!!
 
                             this[ChapterTable.name] = it.name
+                            this[ChapterTable.url] = it.url
                             this[ChapterTable.date_upload] = it.uploadDate
                             this[ChapterTable.chapter_number] = it.chapterNumber
                             this[ChapterTable.scanlator] = it.scanlator

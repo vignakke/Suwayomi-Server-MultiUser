@@ -610,7 +610,7 @@ class OpAnd(
 
 @Suppress("UNCHECKED_CAST")
 fun <T : Comparable<T>, S : T?> andFilterWithCompare(
-    column: Column<S>,
+    column: ExpressionWithColumnType<S>,
     filter: ComparableScalarFilter<T>?,
 ): Op<Boolean>? {
     filter ?: return null

@@ -9,93 +9,205 @@ package suwayomi.tachidesk.graphql.server.subscriptions
 
 import graphql.GraphQLContext
 import io.javalin.websocket.WsContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 import org.eclipse.jetty.websocket.core.CloseStatus
 import suwayomi.tachidesk.graphql.server.toGraphQLContext
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArrayList
 
 internal class ApolloSubscriptionSessionState {
-    // Operations are saved by web socket session id, then operation id
-    internal val activeOperations = ConcurrentHashMap<String, Job>()
-
-    // The graphQL context is saved by web socket session id
-    private val cachedGraphQLContext = ConcurrentHashMap<String, GraphQLContext>()
-
-    private val sessionToOperationId = ConcurrentHashMap<String, CopyOnWriteArrayList<String>>()
-
-    /**
-     * Save the context created from the factory and possibly updated in the onConnect hook.
-     * This allows us to include some initial state to be used when handling all the messages.
-     * This will be removed in [terminateSession].
-     */
-    fun saveContext(
-        context: WsContext,
-        graphQLContext: GraphQLContext,
-    ) {
-        cachedGraphQLContext[context.sessionId()] = graphQLContext
+    internal enum class InitializationResult {
+        INITIALIZED,
+        ALREADY_INITIALIZED,
+        CLOSED,
     }
 
-    /**
-     * Return the graphQL context for this session.
-     */
-    fun getGraphQLContext(context: WsContext): GraphQLContext =
-        cachedGraphQLContext[context.sessionId()] ?: emptyMap<Any, Any>().toGraphQLContext()
+    internal enum class ReservationResult {
+        RESERVED,
+        NOT_INITIALIZED,
+        DUPLICATE,
+        CLOSED,
+    }
 
-    /**
-     * Save the operation that is sending data to the client.
-     * This will override values without cancelling the subscription so it is the responsibility of the consumer to cancel.
-     * These messages will be stopped on [stopOperation].
-     */
-    fun saveOperation(
+    private class Session {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val operations = mutableMapOf<String, Job?>()
+        var graphQLContext: GraphQLContext? = null
+        var initialized = false
+        var closed = false
+    }
+
+    private val sessions = ConcurrentHashMap<String, Session>()
+
+    private fun session(context: WsContext): Session = sessions.computeIfAbsent(context.sessionId()) { Session() }
+
+    fun initialize(
         context: WsContext,
-        operationMessage: SubscriptionOperationMessage,
-        subscription: Job,
-    ) {
-        val id = operationMessage.id
-        if (id != null) {
-            activeOperations[id] = subscription
-            sessionToOperationId.getOrPut(context.sessionId()) { CopyOnWriteArrayList() } += id
+        graphQLContext: GraphQLContext,
+    ): InitializationResult {
+        val session = session(context)
+        return synchronized(session) {
+            when {
+                session.closed -> {
+                    InitializationResult.CLOSED
+                }
+
+                session.initialized -> {
+                    InitializationResult.ALREADY_INITIALIZED
+                }
+
+                else -> {
+                    session.graphQLContext = graphQLContext
+                    session.initialized = true
+                    InitializationResult.INITIALIZED
+                }
+            }
         }
     }
 
-    /**
-     * Send the [GQL_COMPLETE] message.
-     * This can happen when the publisher finishes or if the client manually sends the stop message.
-     */
-    fun completeOperation(operationMessage: SubscriptionOperationMessage): Flow<SubscriptionOperationMessage> {
-        return getCompleteMessage()
-            .onCompletion { removeActiveOperation(operationMessage.id ?: return@onCompletion) }
+    fun reserveOperation(
+        context: WsContext,
+        operationId: String,
+    ): ReservationResult {
+        val session = session(context)
+        return synchronized(session) {
+            when {
+                session.closed -> {
+                    ReservationResult.CLOSED
+                }
+
+                !session.initialized -> {
+                    ReservationResult.NOT_INITIALIZED
+                }
+
+                session.operations.containsKey(operationId) -> {
+                    ReservationResult.DUPLICATE
+                }
+
+                else -> {
+                    session.operations[operationId] = null
+                    ReservationResult.RESERVED
+                }
+            }
+        }
     }
 
-    private fun getCompleteMessage(): Flow<SubscriptionOperationMessage> = emptyFlow()
-
-    /**
-     * Remove active running subscription from the cache and cancel if needed
-     */
-    private fun removeActiveOperation(id: String) {
-        activeOperations.remove(id)?.cancel()
+    fun getGraphQLContext(context: WsContext): GraphQLContext {
+        val session = session(context)
+        return synchronized(session) {
+            session.graphQLContext ?: emptyMap<Any, Any>().toGraphQLContext()
+        }
     }
 
-    /**
-     * Terminate the session, cancelling the keep alive messages and all operations active for this session.
-     */
+    fun attachReservedOperation(
+        context: WsContext,
+        operationId: String,
+        subscription: Job,
+    ) {
+        val session = session(context)
+        val attached =
+            synchronized(session) {
+                if (session.closed || !session.operations.containsKey(operationId)) {
+                    false
+                } else {
+                    session.operations[operationId] = subscription
+                    true
+                }
+            }
+        if (!attached) subscription.cancel()
+    }
+
+    fun releaseReservation(
+        context: WsContext,
+        operationId: String,
+    ) {
+        val session = session(context)
+        synchronized(session) {
+            if (session.operations[operationId] == null) session.operations.remove(operationId)
+        }
+    }
+
+    fun finishOperation(
+        context: WsContext,
+        operationId: String,
+        subscription: Job,
+    ) {
+        val session = session(context)
+        synchronized(session) {
+            if (session.operations[operationId] === subscription) session.operations.remove(operationId)
+        }
+    }
+
+    fun completeOperation(
+        context: WsContext,
+        operationId: String?,
+    ) {
+        if (operationId == null) return
+        val session = session(context)
+        val operation = synchronized(session) { session.operations.remove(operationId) }
+        operation?.cancel()
+    }
+
+    fun launchInSession(
+        context: WsContext,
+        flow: Flow<*>,
+    ): Job? {
+        val session = session(context)
+        return synchronized(session) {
+            if (session.closed) return@synchronized null
+            session.scope.launch(start = CoroutineStart.UNDISPATCHED) { flow.collect() }
+        }
+    }
+
     fun terminateSession(
         context: WsContext,
         code: CloseStatus,
     ) {
-        sessionToOperationId.remove(context.sessionId())?.forEach {
-            removeActiveOperation(it)
-        }
-        cachedGraphQLContext.remove(context.sessionId())
-        context.closeSession(code)
+        val session = session(context)
+        var operations = emptyList<Job>()
+        val shouldClose =
+            synchronized(session) {
+                if (session.closed) {
+                    false
+                } else {
+                    session.closed = true
+                    session.initialized = false
+                    session.graphQLContext = null
+                    operations = session.operations.values.filterNotNull()
+                    session.operations.clear()
+                    session.scope.cancel()
+                    true
+                }
+            }
+        operations.forEach(Job::cancel)
+        if (shouldClose) context.closeSession(code)
     }
 
-    /**
-     * Looks up the operation for the client, to check if it already exists
-     */
-    fun doesOperationExist(operationMessage: SubscriptionOperationMessage): Boolean = activeOperations.containsKey(operationMessage.id)
+    internal fun saveOperation(
+        context: WsContext,
+        operationMessage: SubscriptionOperationMessage,
+        subscription: Job,
+    ) {
+        val operationId = operationMessage.id ?: return
+        val session = session(context)
+        synchronized(session) { session.operations[operationId] = subscription }
+    }
+
+    internal fun doesOperationExist(
+        context: WsContext,
+        operationMessage: SubscriptionOperationMessage,
+    ): Boolean {
+        val operationId = operationMessage.id ?: return false
+        val session = session(context)
+        return synchronized(session) { session.operations.containsKey(operationId) }
+    }
+
+    internal fun activeOperationCount(): Int = sessions.values.sumOf { session -> synchronized(session) { session.operations.size } }
 }

@@ -249,6 +249,7 @@ tasks {
     }
 
     runKtlintCheckOverMainSourceSet {
+        dependsOn(":server:server-config-generate:generateSettings")
         mustRunAfter(generateJte)
     }
 

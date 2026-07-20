@@ -7,17 +7,20 @@
 
 package suwayomi.tachidesk.graphql.types
 
-import com.expediagroup.graphql.server.extensions.getValueFromDataLoader
 import graphql.schema.DataFetchingEnvironment
 import org.jetbrains.exposed.v1.core.ResultRow
+import suwayomi.tachidesk.graphql.dataLoaders.clearPersonalDataLoader
+import suwayomi.tachidesk.graphql.dataLoaders.clearPersonalDataLoaderKeys
+import suwayomi.tachidesk.graphql.dataLoaders.getPersonalValueFromDataLoader
 import suwayomi.tachidesk.graphql.server.primitives.Cursor
 import suwayomi.tachidesk.graphql.server.primitives.Edge
 import suwayomi.tachidesk.graphql.server.primitives.Node
 import suwayomi.tachidesk.graphql.server.primitives.NodeList
 import suwayomi.tachidesk.graphql.server.primitives.PageInfo
+import suwayomi.tachidesk.manga.impl.user.UserCategory
 import suwayomi.tachidesk.manga.model.dataclass.CategoryDataClass
 import suwayomi.tachidesk.manga.model.dataclass.IncludeOrExclude
-import suwayomi.tachidesk.manga.model.table.CategoryTable
+import suwayomi.tachidesk.manga.model.table.UserCategoryTable
 import java.util.concurrent.CompletableFuture
 
 class CategoryType(
@@ -28,13 +31,47 @@ class CategoryType(
     val includeInUpdate: IncludeOrExclude,
     val includeInDownload: IncludeOrExclude,
 ) : Node {
+    companion object {
+        fun clearCategoryCache(
+            categoryIds: Collection<Int>,
+            dataFetchingEnvironment: DataFetchingEnvironment,
+        ) {
+            categoryIds.distinct().forEach { id -> dataFetchingEnvironment.clearPersonalDataLoader<Int>("CategoryDataLoader", id) }
+            dataFetchingEnvironment.clearPersonalDataLoaderKeys<List<Int>, CategoryNodeList>("CategoryForIdsDataLoader") { ids ->
+                ids.any { it in categoryIds }
+            }
+        }
+
+        fun clearMetaCache(
+            categoryIds: Collection<Int>,
+            dataFetchingEnvironment: DataFetchingEnvironment,
+        ) = categoryIds.distinct().forEach { id -> dataFetchingEnvironment.clearPersonalDataLoader<Int>("CategoryMetaDataLoader", id) }
+
+        fun clearMembershipCache(
+            mangaIds: Collection<Int>,
+            dataFetchingEnvironment: DataFetchingEnvironment,
+        ) {
+            mangaIds.distinct().forEach { id -> dataFetchingEnvironment.clearPersonalDataLoader<Int>("CategoriesForMangaDataLoader", id) }
+            dataFetchingEnvironment.clearPersonalDataLoaderKeys<Int, MangaNodeList>("MangaForCategoryDataLoader")
+        }
+    }
+
     constructor(row: ResultRow) : this(
-        row[CategoryTable.id].value,
-        row[CategoryTable.order],
-        row[CategoryTable.name],
-        row[CategoryTable.isDefault],
-        IncludeOrExclude.fromValue(row[CategoryTable.includeInUpdate]),
-        IncludeOrExclude.fromValue(row[CategoryTable.includeInDownload]),
+        row[UserCategoryTable.id],
+        row[UserCategoryTable.order],
+        row[UserCategoryTable.name],
+        row[UserCategoryTable.isDefault],
+        IncludeOrExclude.fromValue(row[UserCategoryTable.includeInUpdate]),
+        IncludeOrExclude.fromValue(row[UserCategoryTable.includeInDownload]),
+    )
+
+    constructor(category: UserCategory) : this(
+        category.id,
+        category.order,
+        category.name,
+        category.default,
+        category.includeInUpdate,
+        category.includeInDownload,
     )
 
     constructor(dataClass: CategoryDataClass) : this(
@@ -47,10 +84,10 @@ class CategoryType(
     )
 
     fun mangas(dataFetchingEnvironment: DataFetchingEnvironment): CompletableFuture<MangaNodeList> =
-        dataFetchingEnvironment.getValueFromDataLoader<Int, MangaNodeList>("MangaForCategoryDataLoader", id)
+        dataFetchingEnvironment.getPersonalValueFromDataLoader("MangaForCategoryDataLoader", id)
 
     fun meta(dataFetchingEnvironment: DataFetchingEnvironment): CompletableFuture<List<CategoryMetaType>> =
-        dataFetchingEnvironment.getValueFromDataLoader<Int, List<CategoryMetaType>>("CategoryMetaDataLoader", id)
+        dataFetchingEnvironment.getPersonalValueFromDataLoader("CategoryMetaDataLoader", id)
 }
 
 data class CategoryNodeList(

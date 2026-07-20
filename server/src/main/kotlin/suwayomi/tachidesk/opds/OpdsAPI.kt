@@ -1,12 +1,17 @@
 package suwayomi.tachidesk.opds
 
+import io.javalin.apibuilder.ApiBuilder.before
 import io.javalin.apibuilder.ApiBuilder.get
 import io.javalin.apibuilder.ApiBuilder.path
 import suwayomi.tachidesk.opds.controller.OpdsV1Controller
+import suwayomi.tachidesk.server.JavalinSetup.Attribute
+import suwayomi.tachidesk.server.JavalinSetup.getAttribute
+import suwayomi.tachidesk.server.user.requireAdmin
 
 object OpdsAPI {
     fun defineEndpoints() {
         path("opds/v1.2") {
+            before { ctx -> ctx.getAttribute(Attribute.TachideskUser).requireAdmin() }
             // OPDS Catalog Root Feed (Navigation)
             get(OpdsV1Controller.rootFeed)
 

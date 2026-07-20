@@ -6,8 +6,10 @@ import org.dataloader.DataLoader
 import org.dataloader.DataLoaderFactory
 import org.jetbrains.exposed.v1.core.Slf4jSqlDebugLogger
 import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.jdbc.andWhere
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import suwayomi.tachidesk.graphql.server.authenticatedUser
 import suwayomi.tachidesk.graphql.types.ExtensionNodeList
 import suwayomi.tachidesk.graphql.types.ExtensionNodeList.Companion.toNodeList
 import suwayomi.tachidesk.graphql.types.ExtensionStoreType
@@ -15,6 +17,7 @@ import suwayomi.tachidesk.graphql.types.ExtensionType
 import suwayomi.tachidesk.manga.model.table.ExtensionStoreTable
 import suwayomi.tachidesk.manga.model.table.ExtensionTable
 import suwayomi.tachidesk.server.JavalinSetup.future
+import suwayomi.tachidesk.server.user.ExtensionAccessPolicy
 
 class ExtensionStoreDataLoader : KotlinDataLoader<String, ExtensionStoreType> {
     override val dataLoaderName = "ExtensionStoreDataLoader"
@@ -44,10 +47,10 @@ class ExtensionsForExtensionStore : KotlinDataLoader<String, ExtensionNodeList> 
             future {
                 transaction {
                     addLogger(Slf4jSqlDebugLogger)
+                    val query = ExtensionTable.selectAll().where { ExtensionTable.storeIndexUrl inList ids }
+                    ExtensionAccessPolicy.extensionAccess(graphQLContext.authenticatedUser())?.let { access -> query.andWhere { access } }
                     val extensionByIndexUrl =
-                        ExtensionTable
-                            .selectAll()
-                            .where { ExtensionTable.storeIndexUrl inList ids }
+                        query
                             .map { ExtensionType(it) }
                             .groupBy { it.storeIndexUrl }
                     ids.map { (extensionByIndexUrl[it] ?: emptyList()).toNodeList() }

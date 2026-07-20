@@ -395,6 +395,11 @@ object WebInterfaceManager {
         flavor: WebUIFlavor,
         isInvalid: Boolean = false,
     ) {
+        if (serverConfig.webUIChannel.value == WebUIChannel.BUNDLED) {
+            setupBundledWebUI()
+            return
+        }
+
         val log =
             KotlinLogging.logger("${logger.name} doInitialSetup(flavor= ${flavor.uiName})")
 

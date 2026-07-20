@@ -2,6 +2,7 @@ package suwayomi.tachidesk.graphql.mutations
 
 import suwayomi.tachidesk.global.impl.sync.SyncManager
 import suwayomi.tachidesk.graphql.directives.RequireAuth
+import suwayomi.tachidesk.graphql.server.ClientSafeGraphQLException
 import suwayomi.tachidesk.graphql.types.StartSyncResult
 
 class SyncMutation {
@@ -16,6 +17,7 @@ class SyncMutation {
 
     @RequireAuth
     fun startSync(input: StartSyncInput): StartSyncPayload {
+        throw ClientSafeGraphQLException("Global sync is unavailable in multi-user mode", "UNSUPPORTED")
         val (clientMutationId) = input
 
         val result = SyncManager.startSync()

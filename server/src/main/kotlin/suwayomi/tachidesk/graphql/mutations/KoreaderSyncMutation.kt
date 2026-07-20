@@ -2,11 +2,13 @@
 
 package suwayomi.tachidesk.graphql.mutations
 
+import graphql.schema.DataFetchingEnvironment
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.jetbrains.exposed.v1.jdbc.update
 import suwayomi.tachidesk.graphql.directives.RequireAuth
+import suwayomi.tachidesk.graphql.server.getAttribute
 import suwayomi.tachidesk.graphql.types.ChapterType
 import suwayomi.tachidesk.graphql.types.KoSyncConnectPayload
 import suwayomi.tachidesk.graphql.types.KoSyncStatusPayload
@@ -14,7 +16,9 @@ import suwayomi.tachidesk.graphql.types.LogoutKoSyncAccountPayload
 import suwayomi.tachidesk.graphql.types.SyncConflictInfoType
 import suwayomi.tachidesk.manga.impl.sync.KoreaderSyncService
 import suwayomi.tachidesk.manga.model.table.ChapterTable
+import suwayomi.tachidesk.server.JavalinSetup.Attribute
 import suwayomi.tachidesk.server.JavalinSetup.future
+import suwayomi.tachidesk.server.user.requireAdmin
 import java.util.concurrent.CompletableFuture
 
 class KoreaderSyncMutation {
@@ -26,8 +30,12 @@ class KoreaderSyncMutation {
     )
 
     @RequireAuth
-    fun connectKoSyncAccount(input: ConnectKoSyncAccountInput): CompletableFuture<KoSyncConnectPayload> =
+    fun connectKoSyncAccount(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: ConnectKoSyncAccountInput,
+    ): CompletableFuture<KoSyncConnectPayload> =
         future {
+            requireLegacyAdmin(dataFetchingEnvironment)
             val (message, status) = KoreaderSyncService.connect(input.serverAddress, input.username, input.password)
 
             KoSyncConnectPayload(
@@ -42,8 +50,12 @@ class KoreaderSyncMutation {
     )
 
     @RequireAuth
-    fun logoutKoSyncAccount(input: LogoutKoSyncAccountInput): CompletableFuture<LogoutKoSyncAccountPayload> =
+    fun logoutKoSyncAccount(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: LogoutKoSyncAccountInput,
+    ): CompletableFuture<LogoutKoSyncAccountPayload> =
         future {
+            requireLegacyAdmin(dataFetchingEnvironment)
             KoreaderSyncService.logout()
             LogoutKoSyncAccountPayload(
                 clientMutationId = input.clientMutationId,
@@ -63,8 +75,12 @@ class KoreaderSyncMutation {
     )
 
     @RequireAuth
-    fun pushKoSyncProgress(input: PushKoSyncProgressInput): CompletableFuture<PushKoSyncProgressPayload?> =
+    fun pushKoSyncProgress(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: PushKoSyncProgressInput,
+    ): CompletableFuture<PushKoSyncProgressPayload?> =
         future {
+            requireLegacyAdmin(dataFetchingEnvironment)
             KoreaderSyncService.pushProgress(input.chapterId)
 
             val chapter =
@@ -95,8 +111,12 @@ class KoreaderSyncMutation {
     )
 
     @RequireAuth
-    fun pullKoSyncProgress(input: PullKoSyncProgressInput): CompletableFuture<PullKoSyncProgressPayload?> =
+    fun pullKoSyncProgress(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: PullKoSyncProgressInput,
+    ): CompletableFuture<PullKoSyncProgressPayload?> =
         future {
+            requireLegacyAdmin(dataFetchingEnvironment)
             val syncResult = KoreaderSyncService.checkAndPullProgress(input.chapterId)
             var syncConflictInfo: SyncConflictInfoType? = null
 
@@ -134,4 +154,8 @@ class KoreaderSyncMutation {
                 syncConflict = syncConflictInfo,
             )
         }
+
+    private fun requireLegacyAdmin(dataFetchingEnvironment: DataFetchingEnvironment) {
+        dataFetchingEnvironment.getAttribute(Attribute.TachideskUser).requireAdmin()
+    }
 }

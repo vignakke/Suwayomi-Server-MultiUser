@@ -8,15 +8,16 @@
 package suwayomi.tachidesk.graphql.queries
 
 import com.expediagroup.graphql.generator.annotations.GraphQLDeprecated
-import com.expediagroup.graphql.server.extensions.getValueFromDataLoader
 import graphql.schema.DataFetchingEnvironment
 import org.jetbrains.exposed.v1.core.Column
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.SortOrder
+import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.greater
 import org.jetbrains.exposed.v1.core.less
-import org.jetbrains.exposed.v1.jdbc.selectAll
-import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import org.jetbrains.exposed.v1.core.or
+import suwayomi.tachidesk.graphql.dataLoaders.getPersonalValueFromDataLoader
 import suwayomi.tachidesk.graphql.directives.RequireAuth
 import suwayomi.tachidesk.graphql.queries.filter.BooleanFilter
 import suwayomi.tachidesk.graphql.queries.filter.Filter
@@ -25,21 +26,20 @@ import suwayomi.tachidesk.graphql.queries.filter.IntFilter
 import suwayomi.tachidesk.graphql.queries.filter.OpAnd
 import suwayomi.tachidesk.graphql.queries.filter.StringFilter
 import suwayomi.tachidesk.graphql.queries.filter.andFilterWithCompare
-import suwayomi.tachidesk.graphql.queries.filter.andFilterWithCompareEntity
 import suwayomi.tachidesk.graphql.queries.filter.andFilterWithCompareString
-import suwayomi.tachidesk.graphql.queries.filter.applyOps
+import suwayomi.tachidesk.graphql.queries.filter.matchesComparable
+import suwayomi.tachidesk.graphql.queries.filter.matchesFilter
+import suwayomi.tachidesk.graphql.queries.filter.matchesString
+import suwayomi.tachidesk.graphql.server.ClientSafeGraphQLException
+import suwayomi.tachidesk.graphql.server.authenticatedUser
 import suwayomi.tachidesk.graphql.server.primitives.Cursor
 import suwayomi.tachidesk.graphql.server.primitives.Order
 import suwayomi.tachidesk.graphql.server.primitives.OrderBy
 import suwayomi.tachidesk.graphql.server.primitives.PageInfo
-import suwayomi.tachidesk.graphql.server.primitives.QueryResults
-import suwayomi.tachidesk.graphql.server.primitives.applyBeforeAfter
-import suwayomi.tachidesk.graphql.server.primitives.greaterNotUnique
-import suwayomi.tachidesk.graphql.server.primitives.lessNotUnique
-import suwayomi.tachidesk.graphql.server.primitives.maybeSwap
 import suwayomi.tachidesk.graphql.types.CategoryNodeList
 import suwayomi.tachidesk.graphql.types.CategoryType
-import suwayomi.tachidesk.manga.model.table.CategoryTable
+import suwayomi.tachidesk.manga.impl.user.UserCategories
+import suwayomi.tachidesk.manga.model.table.UserCategoryTable
 import java.util.concurrent.CompletableFuture
 
 class CategoryQuery {
@@ -47,28 +47,56 @@ class CategoryQuery {
     fun category(
         dataFetchingEnvironment: DataFetchingEnvironment,
         id: Int,
-    ): CompletableFuture<CategoryType> = dataFetchingEnvironment.getValueFromDataLoader("CategoryDataLoader", id)
+    ): CompletableFuture<CategoryType> = dataFetchingEnvironment.getPersonalValueFromDataLoader("CategoryDataLoader", id)
 
     enum class CategoryOrderBy(
         override val column: Column<*>,
     ) : OrderBy<CategoryType> {
-        ID(CategoryTable.id),
-        NAME(CategoryTable.name),
-        ORDER(CategoryTable.order),
+        ID(UserCategoryTable.id),
+        NAME(UserCategoryTable.name),
+        ORDER(UserCategoryTable.order),
         ;
 
         override fun greater(cursor: Cursor): Op<Boolean> =
             when (this) {
-                ID -> CategoryTable.id greater cursor.value.toInt()
-                NAME -> greaterNotUnique(CategoryTable.name, CategoryTable.id, cursor, String::toString)
-                ORDER -> greaterNotUnique(CategoryTable.order, CategoryTable.id, cursor, String::toInt)
+                ID -> {
+                    UserCategoryTable.id greater cursor.value.toInt()
+                }
+
+                NAME -> {
+                    val id = cursor.value.substringBefore('-').toInt()
+                    val value = cursor.value.substringAfter('-')
+                    (UserCategoryTable.name greater value) or
+                        ((UserCategoryTable.name eq value) and (UserCategoryTable.id greater id))
+                }
+
+                ORDER -> {
+                    val id = cursor.value.substringBefore('-').toInt()
+                    val value = cursor.value.substringAfter('-').toInt()
+                    (UserCategoryTable.order greater value) or
+                        ((UserCategoryTable.order eq value) and (UserCategoryTable.id greater id))
+                }
             }
 
         override fun less(cursor: Cursor): Op<Boolean> =
             when (this) {
-                ID -> CategoryTable.id less cursor.value.toInt()
-                NAME -> lessNotUnique(CategoryTable.name, CategoryTable.id, cursor, String::toString)
-                ORDER -> lessNotUnique(CategoryTable.order, CategoryTable.id, cursor, String::toInt)
+                ID -> {
+                    UserCategoryTable.id less cursor.value.toInt()
+                }
+
+                NAME -> {
+                    val id = cursor.value.substringBefore('-').toInt()
+                    val value = cursor.value.substringAfter('-')
+                    (UserCategoryTable.name less value) or
+                        ((UserCategoryTable.name eq value) and (UserCategoryTable.id less id))
+                }
+
+                ORDER -> {
+                    val id = cursor.value.substringBefore('-').toInt()
+                    val value = cursor.value.substringAfter('-').toInt()
+                    (UserCategoryTable.order less value) or
+                        ((UserCategoryTable.order eq value) and (UserCategoryTable.id less id))
+                }
             }
 
         override fun asCursor(type: CategoryType): Cursor {
@@ -95,10 +123,10 @@ class CategoryQuery {
     ) : HasGetOp {
         override fun getOp(): Op<Boolean>? {
             val opAnd = OpAnd()
-            opAnd.eq(id, CategoryTable.id)
-            opAnd.eq(order, CategoryTable.order)
-            opAnd.eq(name, CategoryTable.name)
-            opAnd.eq(default, CategoryTable.isDefault)
+            opAnd.eq(id, UserCategoryTable.id)
+            opAnd.eq(order, UserCategoryTable.order)
+            opAnd.eq(name, UserCategoryTable.name)
+            opAnd.eq(default, UserCategoryTable.isDefault)
 
             return opAnd.op
         }
@@ -115,15 +143,16 @@ class CategoryQuery {
     ) : Filter<CategoryFilter> {
         override fun getOpList(): List<Op<Boolean>> =
             listOfNotNull(
-                andFilterWithCompareEntity(CategoryTable.id, id),
-                andFilterWithCompare(CategoryTable.order, order),
-                andFilterWithCompareString(CategoryTable.name, name),
-                andFilterWithCompare(CategoryTable.isDefault, default),
+                andFilterWithCompare(UserCategoryTable.id, id),
+                andFilterWithCompare(UserCategoryTable.order, order),
+                andFilterWithCompareString(UserCategoryTable.name, name),
+                andFilterWithCompare(UserCategoryTable.isDefault, default),
             )
     }
 
     @RequireAuth
     fun categories(
+        dataFetchingEnvironment: DataFetchingEnvironment,
         condition: CategoryCondition? = null,
         filter: CategoryFilter? = null,
         @GraphQLDeprecated(
@@ -143,47 +172,38 @@ class CategoryQuery {
         last: Int? = null,
         offset: Int? = null,
     ): CategoryNodeList {
-        val queryResults =
-            transaction {
-                val res = CategoryTable.selectAll()
-
-                res.applyOps(condition, filter)
-
-                if (order != null || orderBy != null || (last != null || before != null)) {
-                    val baseSort = listOf(CategoryOrder(CategoryOrderBy.ID, SortOrder.ASC))
-                    val deprecatedSort = listOfNotNull(orderBy?.let { CategoryOrder(orderBy, orderByType) })
-                    val actualSort = (order.orEmpty() + deprecatedSort + baseSort)
-                    actualSort.forEach { (orderBy, orderByType) ->
-                        val orderByColumn = orderBy.column
-                        val orderType = orderByType.maybeSwap(last ?: before)
-
-                        res.orderBy(orderByColumn to orderType)
-                    }
-                }
-
-                val total = res.count()
-                val firstResult = res.firstOrNull()?.get(CategoryTable.id)?.value
-                val lastResult = res.lastOrNull()?.get(CategoryTable.id)?.value
-
-                res.applyBeforeAfter(
-                    before = before,
-                    after = after,
-                    orderBy = order?.firstOrNull()?.by ?: CategoryOrderBy.ID,
-                    orderByType = order?.firstOrNull()?.byType,
-                )
-
-                if (first != null) {
-                    res.limit(first).offset(offset?.toLong() ?: 0)
-                } else if (last != null) {
-                    res.limit(last)
-                }
-
-                QueryResults(total, firstResult, lastResult, res.toList())
+        val user = dataFetchingEnvironment.graphQlContext.authenticatedUser()
+        val requestedOrder = order.orEmpty() + listOfNotNull(orderBy?.let { CategoryOrder(it, orderByType) })
+        if (requestedOrder.size > 1) {
+            throw ClientSafeGraphQLException("Only one category order field may be specified")
+        }
+        val requestedPrimary = requestedOrder.singleOrNull() ?: CategoryOrder(CategoryOrderBy.ID, SortOrder.ASC)
+        val effectiveSort = requestedPrimary.byType ?: SortOrder.ASC
+        val actualOrder =
+            listOf(requestedPrimary.copy(byType = effectiveSort)) +
+                listOfNotNull(CategoryOrder(CategoryOrderBy.ID, effectiveSort).takeIf { requestedPrimary.by != CategoryOrderBy.ID })
+        val primaryOrder = actualOrder.first()
+        val comparator = categoryComparator(actualOrder)
+        val allResults =
+            UserCategories()
+                .list(user)
+                .map(::CategoryType)
+                .filter { condition?.matches(it) != false && filter?.matchesCategory(it) != false }
+                .sortedWith(comparator)
+        val total = allResults.size
+        var cursorResults = allResults
+        after?.let { cursor -> cursorResults = cursorResults.filter { compareToCursor(it, cursor, primaryOrder) > 0 } }
+        before?.let { cursor -> cursorResults = cursorResults.filter { compareToCursor(it, cursor, primaryOrder) < 0 } }
+        val offsetResults = cursorResults.drop(offset ?: 0)
+        val resultsAsType =
+            when {
+                first != null -> offsetResults.take(first)
+                last != null -> offsetResults.takeLast(last)
+                else -> offsetResults
             }
-
-        val getAsCursor: (CategoryType) -> Cursor = (order?.firstOrNull()?.by ?: CategoryOrderBy.ID)::asCursor
-
-        val resultsAsType = queryResults.results.map { CategoryType(it) }
+        val getAsCursor: (CategoryType) -> Cursor = primaryOrder.by::asCursor
+        val firstIndex = resultsAsType.firstOrNull()?.let(allResults::indexOf) ?: -1
+        val lastIndex = resultsAsType.lastOrNull()?.let(allResults::indexOf) ?: -1
 
         return CategoryNodeList(
             resultsAsType,
@@ -207,12 +227,73 @@ class CategoryQuery {
             },
             pageInfo =
                 PageInfo(
-                    hasNextPage = queryResults.lastKey != resultsAsType.lastOrNull()?.id,
-                    hasPreviousPage = queryResults.firstKey != resultsAsType.firstOrNull()?.id,
+                    hasNextPage = lastIndex >= 0 && lastIndex < allResults.lastIndex,
+                    hasPreviousPage = firstIndex > 0,
                     startCursor = resultsAsType.firstOrNull()?.let { getAsCursor(it) },
                     endCursor = resultsAsType.lastOrNull()?.let { getAsCursor(it) },
                 ),
-            totalCount = queryResults.total.toInt(),
+            totalCount = total,
         )
     }
+
+    private fun CategoryCondition.matches(category: CategoryType): Boolean =
+        (id == null || id == category.id) &&
+            (order == null || order == category.order) &&
+            (name == null || name == category.name) &&
+            (default == null || default == category.default)
+
+    private fun categoryComparator(order: List<CategoryOrder>): Comparator<CategoryType> =
+        Comparator { left, right ->
+            order.firstNotNullOfOrNull { item ->
+                val compared =
+                    when (item.by) {
+                        CategoryOrderBy.ID -> left.id.compareTo(right.id)
+                        CategoryOrderBy.NAME -> left.name.compareTo(right.name)
+                        CategoryOrderBy.ORDER -> left.order.compareTo(right.order)
+                    }
+                if (compared == 0) {
+                    null
+                } else if (item.byType == SortOrder.DESC) {
+                    -compared
+                } else {
+                    compared
+                }
+            } ?: 0
+        }
+
+    private fun compareToCursor(
+        category: CategoryType,
+        cursor: Cursor,
+        order: CategoryOrder,
+    ): Int {
+        val compared =
+            when (order.by) {
+                CategoryOrderBy.ID -> {
+                    category.id.compareTo(cursor.value.toInt())
+                }
+
+                CategoryOrderBy.NAME -> {
+                    val id = cursor.value.substringBefore('-').toInt()
+                    category.name.compareTo(cursor.value.substringAfter('-')).takeIf { it != 0 } ?: category.id.compareTo(id)
+                }
+
+                CategoryOrderBy.ORDER -> {
+                    val id = cursor.value.substringBefore('-').toInt()
+                    category.order.compareTo(cursor.value.substringAfter('-').toInt()).takeIf { it != 0 } ?: category.id.compareTo(id)
+                }
+            }
+        return if (order.byType == SortOrder.DESC) -compared else compared
+    }
 }
+
+internal fun CategoryQuery.CategoryFilter.matchesCategory(category: CategoryType): Boolean =
+    matchesFilter { current ->
+        val predicates =
+            listOfNotNull(
+                current.id?.let { it.matchesComparable(category.id) },
+                current.order?.let { it.matchesComparable(category.order) },
+                current.name?.let { it.matchesString(category.name) },
+                current.default?.let { it.matchesComparable(category.default) },
+            )
+        predicates.takeIf { it.isNotEmpty() }?.all { it }
+    }

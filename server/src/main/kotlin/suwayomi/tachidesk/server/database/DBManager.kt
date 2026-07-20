@@ -147,14 +147,14 @@ object DBManager {
 
 private val logger = KotlinLogging.logger {}
 
-fun databaseUp(givenDb: Database? = null) {
+fun databaseUp(givenDb: Database? = null): Boolean {
     val db =
         givenDb
             ?: try {
                 DBManager.setupDatabase()
             } catch (e: Exception) {
                 logger.error(e) { "Failed to setup Database" }
-                return
+                return false
             }
 
     logger.info {
@@ -187,8 +187,10 @@ fun databaseUp(givenDb: Database? = null) {
         }
         val migrations = loadMigrationsFrom("suwayomi.tachidesk.server.database.migration", ServerConfig::class.java)
         runMigrations(migrations)
+        return true
     } catch (e: Exception) {
         logger.error(e) { "Error up-to-database migration" }
         shutdownApp(ExitCode.DbMigrationFailure)
+        return false
     }
 }

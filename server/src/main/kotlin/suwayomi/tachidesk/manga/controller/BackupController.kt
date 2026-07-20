@@ -1,15 +1,12 @@
 package suwayomi.tachidesk.manga.controller
 
 import io.javalin.http.HttpStatus
-import suwayomi.tachidesk.manga.impl.backup.BackupFlags
-import suwayomi.tachidesk.manga.impl.backup.proto.ProtoBackupExport
-import suwayomi.tachidesk.manga.impl.backup.proto.ProtoBackupImport
+import io.javalin.http.NotImplementedResponse
 import suwayomi.tachidesk.manga.impl.backup.proto.ProtoBackupValidator
-import suwayomi.tachidesk.manga.impl.backup.proto.models.Backup
 import suwayomi.tachidesk.server.JavalinSetup.Attribute
 import suwayomi.tachidesk.server.JavalinSetup.future
 import suwayomi.tachidesk.server.JavalinSetup.getAttribute
-import suwayomi.tachidesk.server.user.requireUser
+import suwayomi.tachidesk.server.user.requireAdmin
 import suwayomi.tachidesk.server.util.handler
 import suwayomi.tachidesk.server.util.withOperation
 
@@ -31,14 +28,8 @@ object BackupController {
                 }
             },
             behaviorOf = { ctx ->
-                ctx.getAttribute(Attribute.TachideskUser).requireUser()
-                ctx.future {
-                    future {
-                        ProtoBackupImport.restoreLegacy(ctx.bodyInputStream())
-                    }.thenApply {
-                        ctx.json(it)
-                    }
-                }
+                ctx.getAttribute(Attribute.TachideskUser).requireAdmin()
+                throw NotImplementedResponse("Legacy backup restore is unavailable in multi-user mode")
             },
             withResults = {
                 httpCode(HttpStatus.OK)
@@ -59,15 +50,8 @@ object BackupController {
                 }
             },
             behaviorOf = { ctx ->
-                ctx.getAttribute(Attribute.TachideskUser).requireUser()
-                // TODO: rewrite this with ctx.uploadedFiles(), don't call the multipart field "backup.proto.gz"
-                ctx.future {
-                    future {
-                        ProtoBackupImport.restoreLegacy(ctx.uploadedFile("backup.proto.gz")!!.content())
-                    }.thenApply {
-                        ctx.json(it)
-                    }
-                }
+                ctx.getAttribute(Attribute.TachideskUser).requireAdmin()
+                throw NotImplementedResponse("Legacy backup restore is unavailable in multi-user mode")
             },
             withResults = {
                 httpCode(HttpStatus.OK)
@@ -85,13 +69,8 @@ object BackupController {
                 }
             },
             behaviorOf = { ctx ->
-                ctx.getAttribute(Attribute.TachideskUser).requireUser()
-                ctx.contentType("application/octet-stream")
-                ctx.future {
-                    future {
-                        ProtoBackupExport.createBackup(BackupFlags.DEFAULT)
-                    }.thenApply { ctx.result(it) }
-                }
+                ctx.getAttribute(Attribute.TachideskUser).requireAdmin()
+                throw NotImplementedResponse("Legacy backup export is unavailable in multi-user mode")
             },
             withResults = {
                 stream(HttpStatus.OK)
@@ -108,15 +87,8 @@ object BackupController {
                 }
             },
             behaviorOf = { ctx ->
-                ctx.getAttribute(Attribute.TachideskUser).requireUser()
-                ctx.contentType("application/octet-stream")
-
-                ctx.header("Content-Disposition", """attachment; filename="${Backup.getFilename()}"""")
-                ctx.future {
-                    future {
-                        ProtoBackupExport.createBackup(BackupFlags.DEFAULT)
-                    }.thenApply { ctx.result(it) }
-                }
+                ctx.getAttribute(Attribute.TachideskUser).requireAdmin()
+                throw NotImplementedResponse("Legacy backup export is unavailable in multi-user mode")
             },
             withResults = {
                 stream(HttpStatus.OK)
@@ -133,7 +105,7 @@ object BackupController {
                 }
             },
             behaviorOf = { ctx ->
-                ctx.getAttribute(Attribute.TachideskUser).requireUser()
+                ctx.getAttribute(Attribute.TachideskUser).requireAdmin()
                 ctx.future {
                     future {
                         ProtoBackupValidator.validate(ctx.bodyInputStream())
@@ -165,7 +137,7 @@ object BackupController {
                 }
             },
             behaviorOf = { ctx ->
-                ctx.getAttribute(Attribute.TachideskUser).requireUser()
+                ctx.getAttribute(Attribute.TachideskUser).requireAdmin()
                 ctx.future {
                     future {
                         ProtoBackupValidator.validate(ctx.uploadedFile("backup.proto.gz")!!.content())

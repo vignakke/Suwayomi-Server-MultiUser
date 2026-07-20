@@ -8,3 +8,10 @@ data class QueryResults<T>(
     val lastKey: T,
     val results: List<ResultRow>,
 )
+
+data class PaginatedQueryResults(
+    val total: Long,
+    val results: List<ResultRow>,
+    val hasNextPage: Boolean,
+    val hasPreviousPage: Boolean,
+)

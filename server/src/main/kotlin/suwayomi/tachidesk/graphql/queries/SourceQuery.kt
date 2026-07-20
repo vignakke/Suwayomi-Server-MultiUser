@@ -17,6 +17,7 @@ import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.greater
 import org.jetbrains.exposed.v1.core.greaterEq
 import org.jetbrains.exposed.v1.core.less
+import org.jetbrains.exposed.v1.jdbc.andWhere
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import suwayomi.tachidesk.graphql.directives.RequireAuth
@@ -31,6 +32,7 @@ import suwayomi.tachidesk.graphql.queries.filter.andFilterWithCompareEntity
 import suwayomi.tachidesk.graphql.queries.filter.andFilterWithCompareEnum
 import suwayomi.tachidesk.graphql.queries.filter.andFilterWithCompareString
 import suwayomi.tachidesk.graphql.queries.filter.applyOps
+import suwayomi.tachidesk.graphql.server.authenticatedUser
 import suwayomi.tachidesk.graphql.server.primitives.Cursor
 import suwayomi.tachidesk.graphql.server.primitives.Order
 import suwayomi.tachidesk.graphql.server.primitives.OrderBy
@@ -44,9 +46,23 @@ import suwayomi.tachidesk.graphql.types.SourceNodeList
 import suwayomi.tachidesk.graphql.types.SourceType
 import suwayomi.tachidesk.manga.model.dataclass.ContentWarning
 import suwayomi.tachidesk.manga.model.table.SourceTable
+import suwayomi.tachidesk.manga.model.table.UserSourceStateTable
+import suwayomi.tachidesk.server.user.ExtensionAccessPolicy
 import java.util.concurrent.CompletableFuture
 
 class SourceQuery {
+    @RequireAuth
+    fun lastUsedSourceId(dataFetchingEnvironment: DataFetchingEnvironment): Long? {
+        val user = dataFetchingEnvironment.graphQlContext.authenticatedUser()
+        return transaction {
+            UserSourceStateTable
+                .selectAll()
+                .where { UserSourceStateTable.user eq user.id }
+                .singleOrNull()
+                ?.get(UserSourceStateTable.lastUsedSource)
+        }
+    }
+
     @RequireAuth
     fun source(
         dataFetchingEnvironment: DataFetchingEnvironment,
@@ -139,6 +155,7 @@ class SourceQuery {
 
     @RequireAuth
     fun sources(
+        dataFetchingEnvironment: DataFetchingEnvironment,
         condition: SourceCondition? = null,
         filter: SourceFilter? = null,
         @GraphQLDeprecated(
@@ -158,10 +175,12 @@ class SourceQuery {
         last: Int? = null,
         offset: Int? = null,
     ): SourceNodeList {
+        val user = dataFetchingEnvironment.graphQlContext.authenticatedUser()
         val (queryResults, resultsAsType) =
             transaction {
                 val res = SourceTable.selectAll()
 
+                ExtensionAccessPolicy.sourceAccess(user)?.let { access -> res.andWhere { access } }
                 res.applyOps(condition, filter)
 
                 if (order != null || orderBy != null || (last != null || before != null)) {

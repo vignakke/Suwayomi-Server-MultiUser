@@ -15,14 +15,16 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 import org.jetbrains.exposed.v1.core.DatabaseConfig
 import org.jetbrains.exposed.v1.core.ExperimentalKeywordApi
 import org.jetbrains.exposed.v1.jdbc.Database
+import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.BeforeEach
 import org.koin.core.context.startKoin
 import org.koin.core.context.stopKoin
 import suwayomi.tachidesk.server.ApplicationDirs
 import suwayomi.tachidesk.server.JavalinSetup
 import suwayomi.tachidesk.server.ServerConfig
 import suwayomi.tachidesk.server.androidCompat
-import suwayomi.tachidesk.server.database.databaseUp
 import suwayomi.tachidesk.server.serverConfig
 import suwayomi.tachidesk.server.serverModule
 import suwayomi.tachidesk.server.settings.SettingsRegistry
@@ -35,16 +37,35 @@ import xyz.nulldev.androidcompat.androidCompatModule
 import xyz.nulldev.ts.config.CONFIG_PREFIX
 import xyz.nulldev.ts.config.GlobalConfigManager
 import xyz.nulldev.ts.config.configManagerModule
+import xyz.nulldev.ts.config.configureExposedSqlLogging
 import java.io.File
 import java.util.Locale
+import suwayomi.tachidesk.server.database.databaseUp as productionDatabaseUp
 
 open class ApplicationTest {
+    protected fun databaseUp(database: Database): Boolean {
+        TransactionManager.defaultDatabase = database
+        return productionDatabaseUp(database)
+    }
+
+    @BeforeEach
+    fun restoreApplicationDatabaseBeforeTest() {
+        restoreApplicationDatabase()
+    }
+
+    @AfterEach
+    fun restoreApplicationDatabaseAfterTest() {
+        restoreApplicationDatabase()
+    }
+
     companion object {
         @BeforeAll
         @JvmStatic
         fun beforeAll() {
             if (!initializedTheApp) {
-                val dataRoot = File(BASE_PATH).absolutePath
+                val dataRoot =
+                    System.getProperty("$CONFIG_PREFIX.server.rootDir")
+                        ?: File(BASE_PATH).absolutePath
                 System.setProperty("$CONFIG_PREFIX.server.rootDir", dataRoot)
 
                 testingSetup()
@@ -57,6 +78,11 @@ open class ApplicationTest {
 
         private val logger = KotlinLogging.logger {}
         private var initializedTheApp = false
+        private lateinit var applicationDatabase: Database
+
+        private fun restoreApplicationDatabase() {
+            TransactionManager.defaultDatabase = applicationDatabase
+        }
 
         fun testingSetup() {
             // register Tachidesk's config which is dubbed "ServerConfig"
@@ -94,6 +120,7 @@ open class ApplicationTest {
                     serverModule(applicationDirs),
                 )
             }
+            configureExposedSqlLogging()
 
             // Make sure only one instance of the app is running
             handleAppMutex()
@@ -170,9 +197,10 @@ open class ApplicationTest {
                 }
 
             // in-memory database, don't discard database between connections/transactions
-            val db = Database.connect("jdbc:h2:mem:test;DB_CLOSE_DELAY=-1;", "org.h2.Driver", databaseConfig = dbConfig)
+            applicationDatabase =
+                Database.connect("jdbc:h2:mem:test;DB_CLOSE_DELAY=-1;", "org.h2.Driver", databaseConfig = dbConfig)
 
-            databaseUp(db)
+            productionDatabaseUp(applicationDatabase)
 
             LocalSource.register()
         }

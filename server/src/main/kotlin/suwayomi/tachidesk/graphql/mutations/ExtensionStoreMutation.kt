@@ -7,11 +7,13 @@ package suwayomi.tachidesk.graphql.mutations
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+import graphql.schema.DataFetchingEnvironment
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import suwayomi.tachidesk.graphql.directives.RequireAuth
+import suwayomi.tachidesk.graphql.server.requireAdmin
 import suwayomi.tachidesk.graphql.types.ExtensionStoreType
 import suwayomi.tachidesk.manga.impl.extension.ExtensionStoreService
 import suwayomi.tachidesk.manga.model.table.ExtensionStoreTable
@@ -30,7 +32,11 @@ class ExtensionStoreMutation {
     )
 
     @RequireAuth
-    fun addExtensionStore(input: AddExtensionStoreInput): CompletableFuture<AddExtensionStorePayload?> {
+    fun addExtensionStore(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: AddExtensionStoreInput,
+    ): CompletableFuture<AddExtensionStorePayload?> {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId, indexUrl) = input
         return future {
             val store = ExtensionStoreService.fetch(indexUrl)
@@ -63,7 +69,11 @@ class ExtensionStoreMutation {
     )
 
     @RequireAuth
-    fun removeExtensionStore(input: RemoveExtensionStoreInput): CompletableFuture<RemoveExtensionStorePayload?> {
+    fun removeExtensionStore(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: RemoveExtensionStoreInput,
+    ): CompletableFuture<RemoveExtensionStorePayload?> {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId, indexUrl) = input
         return future {
             val store =

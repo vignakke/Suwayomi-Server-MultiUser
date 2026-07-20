@@ -13,12 +13,15 @@ import org.dataloader.DataLoader
 import org.dataloader.DataLoaderFactory
 import org.jetbrains.exposed.v1.core.Slf4jSqlDebugLogger
 import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.jdbc.andWhere
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import suwayomi.tachidesk.graphql.server.authenticatedUser
 import suwayomi.tachidesk.graphql.types.ExtensionType
 import suwayomi.tachidesk.manga.model.table.ExtensionTable
 import suwayomi.tachidesk.manga.model.table.SourceTable
 import suwayomi.tachidesk.server.JavalinSetup.future
+import suwayomi.tachidesk.server.user.ExtensionAccessPolicy
 
 class ExtensionDataLoader : KotlinDataLoader<String, ExtensionType> {
     override val dataLoaderName = "ExtensionDataLoader"
@@ -28,10 +31,10 @@ class ExtensionDataLoader : KotlinDataLoader<String, ExtensionType> {
             future {
                 transaction {
                     addLogger(Slf4jSqlDebugLogger)
+                    val query = ExtensionTable.selectAll().where { ExtensionTable.pkgName inList ids }
+                    ExtensionAccessPolicy.extensionAccess(graphQLContext.authenticatedUser())?.let { access -> query.andWhere { access } }
                     val extensions =
-                        ExtensionTable
-                            .selectAll()
-                            .where { ExtensionTable.pkgName inList ids }
+                        query
                             .map { ExtensionType(it) }
                             .associateBy { it.pkgName }
                     ids.map { extensions[it] }
@@ -48,11 +51,14 @@ class ExtensionForSourceDataLoader : KotlinDataLoader<Long, ExtensionType> {
             future {
                 transaction {
                     addLogger(Slf4jSqlDebugLogger)
-                    val extensions =
+                    val query =
                         ExtensionTable
                             .innerJoin(SourceTable)
                             .selectAll()
                             .where { SourceTable.id inList ids }
+                    ExtensionAccessPolicy.sourceAccess(graphQLContext.authenticatedUser())?.let { access -> query.andWhere { access } }
+                    val extensions =
+                        query
                             .toList()
                             .map { Triple(it[SourceTable.id].value, it[ExtensionTable.pkgName], it) }
                             .let { triples ->

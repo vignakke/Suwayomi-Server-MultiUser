@@ -51,45 +51,14 @@ object CategoryManga {
     fun addMangasToCategories(
         mangaIds: List<Int>,
         categoryIds: List<Int>,
-    ) {
-        val filteredCategoryIds = categoryIds.filter { it != DEFAULT_CATEGORY_ID }
-
-        val mangaIdsToCategoryIds = getMangasCategories(mangaIds).mapValues { it.value.map { category -> category.id } }
-        val mangaIdsToNewCategoryIds =
-            mangaIds.associateWith { mangaId ->
-                filteredCategoryIds.filter { categoryId ->
-                    !(mangaIdsToCategoryIds[mangaId]?.contains(categoryId) ?: false)
-                }
-            }
-
-        val newMangaCategoryMappings =
-            mangaIdsToNewCategoryIds.flatMap { (mangaId, newCategoryIds) ->
-                newCategoryIds.map { mangaId to it }
-            }
-
-        dbTransaction {
-            CategoryMangaTable.batchInsert(newMangaCategoryMappings) { (mangaId, categoryId) ->
-                this[CategoryMangaTable.manga] = mangaId
-                this[CategoryMangaTable.category] = categoryId
-            }
-        }
-    }
+    ): Nothing = legacyCategoryWriteDisabled()
 
     fun removeMangaFromCategory(
         mangaId: Int,
         categoryId: Int,
-    ) {
-        if (categoryId == DEFAULT_CATEGORY_ID) return
-        transaction {
-            CategoryMangaTable.deleteWhere { (CategoryMangaTable.category eq categoryId) and (CategoryMangaTable.manga eq mangaId) }
-        }
-    }
+    ): Nothing = legacyCategoryWriteDisabled()
 
-    fun removeMangaFromAllCategories(mangaId: Int) {
-        transaction {
-            CategoryMangaTable.deleteWhere { CategoryMangaTable.manga eq mangaId }
-        }
-    }
+    fun removeMangaFromAllCategories(mangaId: Int): Nothing = legacyCategoryWriteDisabled()
 
     /**
      * list of mangas that belong to a category

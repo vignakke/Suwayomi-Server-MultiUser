@@ -12,13 +12,20 @@ import eu.kanade.tachiyomi.source.model.SManga
 import io.github.oshai.kotlinlogging.DelegatingKLogger
 import io.github.oshai.kotlinlogging.KotlinLogging
 import org.jetbrains.exposed.v1.core.dao.id.IdTable
+import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
 import org.jetbrains.exposed.v1.jdbc.batchInsert
 import org.jetbrains.exposed.v1.jdbc.deleteAll
+import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.insertAndGetId
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.slf4j.Logger
 import suwayomi.tachidesk.manga.model.table.ChapterTable
+import suwayomi.tachidesk.manga.model.table.ExtensionTable
 import suwayomi.tachidesk.manga.model.table.MangaTable
+import suwayomi.tachidesk.manga.model.table.PublishedExtensionTable
+import suwayomi.tachidesk.manga.model.table.SourceTable
+import suwayomi.tachidesk.server.user.AuthenticatedUser
+import suwayomi.tachidesk.server.user.model.table.UserRole
 
 fun setLoggingEnabled(enabled: Boolean = true) {
     val logger = ((KotlinLogging.logger(Logger.ROOT_LOGGER_NAME) as DelegatingKLogger<*>).underlyingLogger as ch.qos.logback.classic.Logger)
@@ -76,5 +83,38 @@ fun clearTables(vararg tables: IdTable<*>) {
         for (table in tables) {
             table.deleteAll()
         }
+    }
+}
+
+fun JdbcTransaction.installAndPublishTestExtension(
+    admin: AuthenticatedUser,
+    pkgName: String,
+    vararg sourceIds: Long,
+) {
+    require(admin.role == UserRole.ADMIN)
+    val extension =
+        ExtensionTable.insertAndGetId {
+            it[apkName] = "$pkgName.apk"
+            it[name] = pkgName
+            it[ExtensionTable.pkgName] = pkgName
+            it[versionName] = "1.0"
+            it[versionCode] = 1
+            it[extensionLib] = "1.0"
+            it[lang] = "en"
+            it[contentWarning] = 0
+            it[isInstalled] = true
+        }
+    sourceIds.forEach { sourceId ->
+        SourceTable.insert {
+            it[id] = sourceId
+            it[name] = "$pkgName-$sourceId"
+            it[lang] = "en"
+            it[SourceTable.extension] = extension
+        }
+    }
+    PublishedExtensionTable.insert {
+        it[PublishedExtensionTable.extension] = extension
+        it[publishedAt] = 1L
+        it[publishedBy] = admin.id
     }
 }

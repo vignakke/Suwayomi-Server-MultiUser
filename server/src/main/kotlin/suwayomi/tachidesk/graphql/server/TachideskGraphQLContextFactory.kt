@@ -16,6 +16,8 @@ import org.dataloader.BatchLoaderEnvironment
 import suwayomi.tachidesk.server.JavalinSetup.Attribute
 import suwayomi.tachidesk.server.JavalinSetup.getAttribute
 import suwayomi.tachidesk.server.user.UserType
+import suwayomi.tachidesk.server.user.requireAdmin
+import suwayomi.tachidesk.server.user.requireAuthenticatedUser
 
 /**
  * Custom logic for how Suwayomi-Server should create its context given the [Context]
@@ -48,6 +50,10 @@ class TachideskGraphQLContextFactory : GraphQLContextFactory<Context> {
 fun Map<*, Any?>.toGraphQLContext(): GraphQLContext = GraphQLContext.of(this)
 
 fun <T : Any> GraphQLContext.getAttribute(attribute: Attribute<T>): T = get(attribute)
+
+fun GraphQLContext.authenticatedUser() = getAttribute(Attribute.TachideskUser).requireAuthenticatedUser()
+
+fun DataFetchingEnvironment.requireAdmin() = getAttribute(Attribute.TachideskUser).requireAdmin()
 
 fun <T : Any> DataFetchingEnvironment.getAttribute(attribute: Attribute<T>): T = graphQlContext.get(attribute)
 

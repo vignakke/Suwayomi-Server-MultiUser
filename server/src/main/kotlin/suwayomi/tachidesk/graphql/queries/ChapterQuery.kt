@@ -10,14 +10,29 @@ package suwayomi.tachidesk.graphql.queries
 import com.expediagroup.graphql.generator.annotations.GraphQLDeprecated
 import com.expediagroup.graphql.server.extensions.getValueFromDataLoader
 import graphql.schema.DataFetchingEnvironment
+import org.jetbrains.exposed.v1.core.Case
+import org.jetbrains.exposed.v1.core.Coalesce
 import org.jetbrains.exposed.v1.core.Column
+import org.jetbrains.exposed.v1.core.Expression
+import org.jetbrains.exposed.v1.core.ExpressionWithColumnType
+import org.jetbrains.exposed.v1.core.JoinType
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.SortOrder
+import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.core.booleanLiteral
+import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.greater
+import org.jetbrains.exposed.v1.core.intLiteral
+import org.jetbrains.exposed.v1.core.isNotNull
 import org.jetbrains.exposed.v1.core.less
+import org.jetbrains.exposed.v1.core.longLiteral
+import org.jetbrains.exposed.v1.core.not
+import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.jdbc.andWhere
+import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import suwayomi.tachidesk.graphql.dataLoaders.getPersonalValueFromDataLoader
 import suwayomi.tachidesk.graphql.directives.RequireAuth
 import suwayomi.tachidesk.graphql.queries.filter.BooleanFilter
 import suwayomi.tachidesk.graphql.queries.filter.DoubleFilter
@@ -31,10 +46,12 @@ import suwayomi.tachidesk.graphql.queries.filter.andFilterWithCompare
 import suwayomi.tachidesk.graphql.queries.filter.andFilterWithCompareEntity
 import suwayomi.tachidesk.graphql.queries.filter.andFilterWithCompareString
 import suwayomi.tachidesk.graphql.queries.filter.applyOps
+import suwayomi.tachidesk.graphql.server.authenticatedUser
 import suwayomi.tachidesk.graphql.server.primitives.Cursor
 import suwayomi.tachidesk.graphql.server.primitives.Order
 import suwayomi.tachidesk.graphql.server.primitives.OrderBy
 import suwayomi.tachidesk.graphql.server.primitives.PageInfo
+import suwayomi.tachidesk.graphql.server.primitives.PaginatedQueryResults
 import suwayomi.tachidesk.graphql.server.primitives.QueryResults
 import suwayomi.tachidesk.graphql.server.primitives.applyBeforeAfter
 import suwayomi.tachidesk.graphql.server.primitives.greaterNotUnique
@@ -42,8 +59,13 @@ import suwayomi.tachidesk.graphql.server.primitives.lessNotUnique
 import suwayomi.tachidesk.graphql.server.primitives.maybeSwap
 import suwayomi.tachidesk.graphql.types.ChapterNodeList
 import suwayomi.tachidesk.graphql.types.ChapterType
+import suwayomi.tachidesk.graphql.types.toChapterTypes
+import suwayomi.tachidesk.graphql.types.toJoinedChapterTypes
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.MangaTable
+import suwayomi.tachidesk.manga.model.table.UserChapterStateTable
+import suwayomi.tachidesk.manga.model.table.UserMangaTable
+import suwayomi.tachidesk.server.user.ExtensionAccessPolicy
 import java.util.concurrent.CompletableFuture
 
 /**
@@ -52,21 +74,27 @@ import java.util.concurrent.CompletableFuture
  * - Get page list?
  */
 class ChapterQuery {
+    private val isReadExpression = Coalesce(UserChapterStateTable.isRead, booleanLiteral(false))
+    private val isBookmarkedExpression = Coalesce(UserChapterStateTable.isBookmarked, booleanLiteral(false))
+    private val lastPageReadExpression = Coalesce(UserChapterStateTable.lastPageRead, intLiteral(0))
+    private val lastReadAtExpression = Coalesce(UserChapterStateTable.lastReadAt, longLiteral(0))
+    private val inLibraryExpression = Case().When(UserMangaTable.manga.isNotNull(), booleanLiteral(true)).Else(false)
+
     @RequireAuth
     fun chapter(
         dataFetchingEnvironment: DataFetchingEnvironment,
         id: Int,
-    ): CompletableFuture<ChapterType> = dataFetchingEnvironment.getValueFromDataLoader("ChapterDataLoader", id)
+    ): CompletableFuture<ChapterType> = dataFetchingEnvironment.getPersonalValueFromDataLoader("ChapterDataLoader", id)
 
     enum class ChapterOrderBy(
-        override val column: Column<*>,
+        override val column: Expression<*>,
     ) : OrderBy<ChapterType> {
         ID(ChapterTable.id),
         SOURCE_ORDER(ChapterTable.sourceOrder),
         NAME(ChapterTable.name),
         UPLOAD_DATE(ChapterTable.date_upload),
         CHAPTER_NUMBER(ChapterTable.chapter_number),
-        LAST_READ_AT(ChapterTable.lastReadAt),
+        LAST_READ_AT(Coalesce(UserChapterStateTable.lastReadAt, longLiteral(0))),
         FETCHED_AT(ChapterTable.fetchedAt),
         ;
 
@@ -77,7 +105,7 @@ class ChapterQuery {
                 NAME -> greaterNotUnique(ChapterTable.name, ChapterTable.id, cursor, String::toString)
                 UPLOAD_DATE -> greaterNotUnique(ChapterTable.date_upload, ChapterTable.id, cursor, String::toLong)
                 CHAPTER_NUMBER -> greaterNotUnique(ChapterTable.chapter_number, ChapterTable.id, cursor, String::toFloat)
-                LAST_READ_AT -> greaterNotUnique(ChapterTable.lastReadAt, ChapterTable.id, cursor, String::toLong)
+                LAST_READ_AT -> greaterNotUnique(column as ExpressionWithColumnType<Long>, ChapterTable.id, cursor, String::toLong)
                 FETCHED_AT -> greaterNotUnique(ChapterTable.fetchedAt, ChapterTable.id, cursor, String::toLong)
             }
 
@@ -88,7 +116,7 @@ class ChapterQuery {
                 NAME -> lessNotUnique(ChapterTable.name, ChapterTable.id, cursor, String::toString)
                 UPLOAD_DATE -> lessNotUnique(ChapterTable.date_upload, ChapterTable.id, cursor, String::toLong)
                 CHAPTER_NUMBER -> lessNotUnique(ChapterTable.chapter_number, ChapterTable.id, cursor, String::toFloat)
-                LAST_READ_AT -> lessNotUnique(ChapterTable.lastReadAt, ChapterTable.id, cursor, String::toLong)
+                LAST_READ_AT -> lessNotUnique(column as ExpressionWithColumnType<Long>, ChapterTable.id, cursor, String::toLong)
                 FETCHED_AT -> lessNotUnique(ChapterTable.fetchedAt, ChapterTable.id, cursor, String::toLong)
             }
 
@@ -139,10 +167,6 @@ class ChapterQuery {
             opAnd.eq(chapterNumber, ChapterTable.chapter_number)
             opAnd.eq(scanlator, ChapterTable.scanlator)
             opAnd.eq(mangaId, ChapterTable.manga)
-            opAnd.eq(isRead, ChapterTable.isRead)
-            opAnd.eq(isBookmarked, ChapterTable.isBookmarked)
-            opAnd.eq(lastPageRead, ChapterTable.lastPageRead)
-            opAnd.eq(lastReadAt, ChapterTable.lastReadAt)
             opAnd.eq(sourceOrder, ChapterTable.sourceOrder)
             opAnd.eq(realUrl, ChapterTable.realUrl)
             opAnd.eq(fetchedAt, ChapterTable.fetchedAt)
@@ -151,6 +175,22 @@ class ChapterQuery {
 
             return opAnd.op
         }
+
+        fun getOp(
+            isReadExpression: ExpressionWithColumnType<Boolean>,
+            isBookmarkedExpression: ExpressionWithColumnType<Boolean>,
+            lastPageReadExpression: ExpressionWithColumnType<Int>,
+            lastReadAtExpression: ExpressionWithColumnType<Long>,
+        ): Op<Boolean>? =
+            combineOps(
+                listOfNotNull(
+                    getOp(),
+                    isRead?.let { isReadExpression eq it },
+                    isBookmarked?.let { isBookmarkedExpression eq it },
+                    lastPageRead?.let { lastPageReadExpression eq it },
+                    lastReadAt?.let { lastReadAtExpression eq it },
+                ),
+            )
     }
 
     data class ChapterFilter(
@@ -184,10 +224,6 @@ class ChapterQuery {
                 andFilterWithCompare(ChapterTable.chapter_number, chapterNumber?.toFloatFilter()),
                 andFilterWithCompareString(ChapterTable.scanlator, scanlator),
                 andFilterWithCompareEntity(ChapterTable.manga, mangaId),
-                andFilterWithCompare(ChapterTable.isRead, isRead),
-                andFilterWithCompare(ChapterTable.isBookmarked, isBookmarked),
-                andFilterWithCompare(ChapterTable.lastPageRead, lastPageRead),
-                andFilterWithCompare(ChapterTable.lastReadAt, lastReadAt),
                 andFilterWithCompare(ChapterTable.sourceOrder, sourceOrder),
                 andFilterWithCompareString(ChapterTable.realUrl, realUrl),
                 andFilterWithCompare(ChapterTable.fetchedAt, fetchedAt),
@@ -195,11 +231,58 @@ class ChapterQuery {
                 andFilterWithCompare(ChapterTable.pageCount, pageCount),
             )
 
-        fun getLibraryOp() = andFilterWithCompare(MangaTable.inLibrary, inLibrary)
+        fun getOp(
+            isReadExpression: ExpressionWithColumnType<Boolean>,
+            isBookmarkedExpression: ExpressionWithColumnType<Boolean>,
+            lastPageReadExpression: ExpressionWithColumnType<Int>,
+            lastReadAtExpression: ExpressionWithColumnType<Long>,
+            inLibraryExpression: ExpressionWithColumnType<Boolean>,
+        ): Op<Boolean>? {
+            val own =
+                combineOps(
+                    getOpList() +
+                        listOfNotNull(
+                            andFilterWithCompare(isReadExpression, isRead),
+                            andFilterWithCompare(isBookmarkedExpression, isBookmarked),
+                            andFilterWithCompare(lastPageReadExpression, lastPageRead),
+                            andFilterWithCompare(lastReadAtExpression, lastReadAt),
+                            andFilterWithCompare(inLibraryExpression, inLibrary),
+                        ),
+                )
+
+            fun ChapterFilter.contextualOp(): Op<Boolean>? =
+                getOp(
+                    isReadExpression,
+                    isBookmarkedExpression,
+                    lastPageReadExpression,
+                    lastReadAtExpression,
+                    inLibraryExpression,
+                )
+
+            var result = own
+            and?.mapNotNull(ChapterFilter::contextualOp)?.forEach { other ->
+                result = result?.and(other) ?: other
+            }
+            or?.mapNotNull(ChapterFilter::contextualOp)?.forEach { other ->
+                result = result?.or(other) ?: other
+            }
+            not
+                ?.getOp(
+                    isReadExpression,
+                    isBookmarkedExpression,
+                    lastPageReadExpression,
+                    lastReadAtExpression,
+                    inLibraryExpression,
+                )?.let { other ->
+                    result = result?.and(not(other)) ?: not(other)
+                }
+            return result
+        }
     }
 
     @RequireAuth
     fun chapters(
+        dataFetchingEnvironment: DataFetchingEnvironment,
         condition: ChapterCondition? = null,
         filter: ChapterFilter? = null,
         @GraphQLDeprecated(
@@ -219,55 +302,71 @@ class ChapterQuery {
         last: Int? = null,
         offset: Int? = null,
     ): ChapterNodeList {
+        val user = dataFetchingEnvironment.graphQlContext.authenticatedUser()
+        val effectiveOrder = order?.firstOrNull() ?: orderBy?.let { ChapterOrder(it, orderByType) } ?: ChapterOrder(ChapterOrderBy.ID)
+        val requestedSort = effectiveOrder.byType ?: SortOrder.ASC
+        val backwards = last != null
         val queryResults =
             transaction {
-                val res = ChapterTable.selectAll()
+                val res =
+                    ChapterTable
+                        .join(
+                            UserChapterStateTable,
+                            JoinType.LEFT,
+                            ChapterTable.id,
+                            UserChapterStateTable.chapter,
+                            additionalConstraint = { UserChapterStateTable.user eq user.id },
+                        ).leftJoin(MangaTable)
+                        .join(
+                            UserMangaTable,
+                            JoinType.LEFT,
+                            MangaTable.id,
+                            UserMangaTable.manga,
+                            additionalConstraint = { UserMangaTable.user eq user.id },
+                        ).select(ChapterTable.columns + UserChapterStateTable.columns + UserMangaTable.columns)
 
-                val libraryOp = filter?.getLibraryOp()
-                if (libraryOp != null) {
-                    res.adjustColumnSet {
-                        innerJoin(MangaTable)
-                    }
-                    res.andWhere { libraryOp }
-                }
+                ExtensionAccessPolicy.chapterAccess(user)?.let { access -> res.andWhere { access } }
 
-                res.applyOps(condition, filter)
-
-                if (order != null || orderBy != null || (last != null || before != null)) {
-                    val baseSort = listOf(ChapterOrder(ChapterOrderBy.ID, SortOrder.ASC))
-                    val deprecatedSort = listOfNotNull(orderBy?.let { ChapterOrder(orderBy, orderByType) })
-                    val actualSort = (order.orEmpty() + deprecatedSort + baseSort)
-                    actualSort.forEach { (orderBy, orderByType) ->
-                        val orderByColumn = orderBy.column
-                        val orderType = orderByType.maybeSwap(last ?: before)
-
-                        res.orderBy(orderByColumn to orderType)
-                    }
-                }
+                condition
+                    ?.getOp(isReadExpression, isBookmarkedExpression, lastPageReadExpression, lastReadAtExpression)
+                    ?.let { res.andWhere { it } }
+                filter
+                    ?.getOp(isReadExpression, isBookmarkedExpression, lastPageReadExpression, lastReadAtExpression, inLibraryExpression)
+                    ?.let { res.andWhere { it } }
 
                 val total = res.count()
-                val firstResult = res.firstOrNull()?.get(ChapterTable.id)?.value
-                val lastResult = res.lastOrNull()?.get(ChapterTable.id)?.value
 
                 res.applyBeforeAfter(
                     before = before,
                     after = after,
-                    orderBy = order?.firstOrNull()?.by ?: ChapterOrderBy.ID,
-                    orderByType = order?.firstOrNull()?.byType,
+                    orderBy = effectiveOrder.by,
+                    orderByType = requestedSort,
                 )
 
-                if (first != null) {
-                    res.limit(first).offset(offset?.toLong() ?: 0)
-                } else if (last != null) {
-                    res.limit(last)
+                val sqlSort = requestedSort.maybeSwap(if (backwards) true else null)
+                res.orderBy(effectiveOrder.by.column to sqlSort)
+                if (effectiveOrder.by != ChapterOrderBy.ID) {
+                    res.orderBy(ChapterTable.id to sqlSort)
                 }
 
-                QueryResults(total, firstResult, lastResult, res.toList())
+                val requestedSize = first ?: last
+                if (requestedSize != null) res.limit(requestedSize + 1)
+                if (first != null && offset != null) res.offset(offset.toLong())
+
+                val fetched = res.toList()
+                val hasExtra = requestedSize != null && fetched.size > requestedSize
+                val pageRows = (if (hasExtra) fetched.dropLast(1) else fetched).let { if (backwards) it.reversed() else it }
+                PaginatedQueryResults(
+                    total = total,
+                    results = pageRows,
+                    hasNextPage = if (backwards) before != null else hasExtra,
+                    hasPreviousPage = if (backwards) hasExtra else after != null || (offset ?: 0) > 0,
+                )
             }
 
-        val getAsCursor: (ChapterType) -> Cursor = (order?.firstOrNull()?.by ?: ChapterOrderBy.ID)::asCursor
+        val getAsCursor: (ChapterType) -> Cursor = effectiveOrder.by::asCursor
 
-        val resultsAsType = queryResults.results.map { ChapterType(it) }
+        val resultsAsType = queryResults.results.toJoinedChapterTypes()
 
         return ChapterNodeList(
             resultsAsType,
@@ -291,12 +390,19 @@ class ChapterQuery {
             },
             pageInfo =
                 PageInfo(
-                    hasNextPage = queryResults.lastKey != resultsAsType.lastOrNull()?.id,
-                    hasPreviousPage = queryResults.firstKey != resultsAsType.firstOrNull()?.id,
+                    hasNextPage = queryResults.hasNextPage,
+                    hasPreviousPage = queryResults.hasPreviousPage,
                     startCursor = resultsAsType.firstOrNull()?.let { getAsCursor(it) },
                     endCursor = resultsAsType.lastOrNull()?.let { getAsCursor(it) },
                 ),
             totalCount = queryResults.total.toInt(),
         )
+    }
+
+    companion object {
+        private fun combineOps(
+            ops: List<Op<Boolean>>,
+            useOr: Boolean = false,
+        ): Op<Boolean>? = ops.reduceOrNull { left, right -> if (useOr) left or right else left and right }
     }
 }

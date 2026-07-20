@@ -20,6 +20,7 @@ import suwayomi.tachidesk.graphql.server.primitives.PageInfo
 import suwayomi.tachidesk.manga.impl.extension.Extension
 import suwayomi.tachidesk.manga.model.dataclass.ContentWarning
 import suwayomi.tachidesk.manga.model.table.ExtensionTable
+import suwayomi.tachidesk.server.user.ExtensionAccessPolicy
 import java.util.concurrent.CompletableFuture
 
 class ExtensionType(
@@ -75,6 +76,8 @@ class ExtensionType(
 
     fun extensionStore(dataFetchingEnvironment: DataFetchingEnvironment): CompletableFuture<ExtensionStoreType?> =
         dataFetchingEnvironment.getValueFromDataLoader<String, ExtensionStoreType?>("ExtensionStoreDataLoader", storeIndexUrl.orEmpty())
+
+    fun isPublished(): Boolean = ExtensionAccessPolicy.isPublished(pkgName)
 }
 
 data class ExtensionNodeList(

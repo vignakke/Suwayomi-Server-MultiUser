@@ -2,6 +2,7 @@
 
 package suwayomi.tachidesk.graphql.mutations
 
+import graphql.schema.DataFetchingEnvironment
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
 import org.jetbrains.exposed.v1.core.eq
@@ -9,6 +10,7 @@ import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import suwayomi.tachidesk.graphql.directives.RequireAuth
+import suwayomi.tachidesk.graphql.server.requireAdmin
 import suwayomi.tachidesk.graphql.types.ChapterType
 import suwayomi.tachidesk.graphql.types.DownloadStatus
 import suwayomi.tachidesk.manga.impl.Chapter
@@ -32,7 +34,11 @@ class DownloadMutation {
     )
 
     @RequireAuth
-    fun deleteDownloadedChapters(input: DeleteDownloadedChaptersInput): DeleteDownloadedChaptersPayload? {
+    fun deleteDownloadedChapters(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: DeleteDownloadedChaptersInput,
+    ): DeleteDownloadedChaptersPayload? {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId, chapters) = input
 
         Chapter.deleteChapters(chapters)
@@ -60,7 +66,11 @@ class DownloadMutation {
     )
 
     @RequireAuth
-    fun deleteDownloadedChapter(input: DeleteDownloadedChapterInput): DeleteDownloadedChapterPayload? {
+    fun deleteDownloadedChapter(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: DeleteDownloadedChapterInput,
+    ): DeleteDownloadedChapterPayload? {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId, chapter) = input
 
         Chapter.deleteChapters(listOf(chapter))
@@ -85,7 +95,11 @@ class DownloadMutation {
     )
 
     @RequireAuth
-    fun enqueueChapterDownloads(input: EnqueueChapterDownloadsInput): CompletableFuture<EnqueueChapterDownloadsPayload?> {
+    fun enqueueChapterDownloads(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: EnqueueChapterDownloadsInput,
+    ): CompletableFuture<EnqueueChapterDownloadsPayload?> {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId, chapters) = input
 
         return future {
@@ -117,7 +131,11 @@ class DownloadMutation {
     )
 
     @RequireAuth
-    fun enqueueChapterDownload(input: EnqueueChapterDownloadInput): CompletableFuture<EnqueueChapterDownloadPayload?> {
+    fun enqueueChapterDownload(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: EnqueueChapterDownloadInput,
+    ): CompletableFuture<EnqueueChapterDownloadPayload?> {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId, chapter) = input
 
         return future {
@@ -148,7 +166,11 @@ class DownloadMutation {
     )
 
     @RequireAuth
-    fun dequeueChapterDownloads(input: DequeueChapterDownloadsInput): CompletableFuture<DequeueChapterDownloadsPayload?> {
+    fun dequeueChapterDownloads(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: DequeueChapterDownloadsInput,
+    ): CompletableFuture<DequeueChapterDownloadsPayload?> {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId, chapters) = input
 
         return future {
@@ -182,7 +204,11 @@ class DownloadMutation {
     )
 
     @RequireAuth
-    fun dequeueChapterDownload(input: DequeueChapterDownloadInput): CompletableFuture<DequeueChapterDownloadPayload?> {
+    fun dequeueChapterDownload(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: DequeueChapterDownloadInput,
+    ): CompletableFuture<DequeueChapterDownloadPayload?> {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId, chapter) = input
 
         return future {
@@ -215,8 +241,12 @@ class DownloadMutation {
     )
 
     @RequireAuth
-    fun startDownloader(input: StartDownloaderInput): CompletableFuture<StartDownloaderPayload?> =
-        future {
+    fun startDownloader(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: StartDownloaderInput,
+    ): CompletableFuture<StartDownloaderPayload?> {
+        dataFetchingEnvironment.requireAdmin()
+        return future {
             DownloadManager.start()
 
             StartDownloaderPayload(
@@ -231,6 +261,7 @@ class DownloadMutation {
                     },
             )
         }
+    }
 
     data class StopDownloaderInput(
         val clientMutationId: String? = null,
@@ -242,8 +273,12 @@ class DownloadMutation {
     )
 
     @RequireAuth
-    fun stopDownloader(input: StopDownloaderInput): CompletableFuture<StopDownloaderPayload?> =
-        future {
+    fun stopDownloader(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: StopDownloaderInput,
+    ): CompletableFuture<StopDownloaderPayload?> {
+        dataFetchingEnvironment.requireAdmin()
+        return future {
             DownloadManager.stop()
 
             StopDownloaderPayload(
@@ -258,6 +293,7 @@ class DownloadMutation {
                     },
             )
         }
+    }
 
     data class ClearDownloaderInput(
         val clientMutationId: String? = null,
@@ -269,8 +305,12 @@ class DownloadMutation {
     )
 
     @RequireAuth
-    fun clearDownloader(input: ClearDownloaderInput): CompletableFuture<ClearDownloaderPayload?> =
-        future {
+    fun clearDownloader(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: ClearDownloaderInput,
+    ): CompletableFuture<ClearDownloaderPayload?> {
+        dataFetchingEnvironment.requireAdmin()
+        return future {
             DownloadManager.clear()
 
             ClearDownloaderPayload(
@@ -285,6 +325,7 @@ class DownloadMutation {
                     },
             )
         }
+    }
 
     data class ReorderChapterDownloadInput(
         val clientMutationId: String? = null,
@@ -298,7 +339,11 @@ class DownloadMutation {
     )
 
     @RequireAuth
-    fun reorderChapterDownload(input: ReorderChapterDownloadInput): CompletableFuture<ReorderChapterDownloadPayload?> {
+    fun reorderChapterDownload(
+        dataFetchingEnvironment: DataFetchingEnvironment,
+        input: ReorderChapterDownloadInput,
+    ): CompletableFuture<ReorderChapterDownloadPayload?> {
+        dataFetchingEnvironment.requireAdmin()
         val (clientMutationId, chapter, to) = input
 
         return future {

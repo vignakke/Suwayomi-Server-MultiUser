@@ -4,12 +4,13 @@ import com.expediagroup.graphql.server.extensions.getValueFromDataLoader
 import graphql.schema.DataFetchingEnvironment
 import org.jetbrains.exposed.v1.core.ResultRow
 import suwayomi.tachidesk.global.model.table.GlobalMetaTable
+import suwayomi.tachidesk.graphql.dataLoaders.getPersonalValueFromDataLoader
 import suwayomi.tachidesk.graphql.server.primitives.Cursor
 import suwayomi.tachidesk.graphql.server.primitives.Edge
 import suwayomi.tachidesk.graphql.server.primitives.Node
 import suwayomi.tachidesk.graphql.server.primitives.NodeList
 import suwayomi.tachidesk.graphql.server.primitives.PageInfo
-import suwayomi.tachidesk.manga.model.table.CategoryMetaTable
+import suwayomi.tachidesk.manga.impl.user.UserCategoryMeta
 import suwayomi.tachidesk.manga.model.table.ChapterMetaTable
 import suwayomi.tachidesk.manga.model.table.MangaMetaTable
 import suwayomi.tachidesk.manga.model.table.SourceMetaTable
@@ -37,7 +38,7 @@ class ChapterMetaType(
     )
 
     fun chapter(dataFetchingEnvironment: DataFetchingEnvironment): CompletableFuture<ChapterType> =
-        dataFetchingEnvironment.getValueFromDataLoader<Int, ChapterType>("ChapterDataLoader", chapterId)
+        dataFetchingEnvironment.getPersonalValueFromDataLoader("ChapterDataLoader", chapterId)
 }
 
 class MangaMetaType(
@@ -52,7 +53,7 @@ class MangaMetaType(
     )
 
     fun manga(dataFetchingEnvironment: DataFetchingEnvironment): CompletableFuture<MangaType> =
-        dataFetchingEnvironment.getValueFromDataLoader<Int, MangaType>("MangaDataLoader", mangaId)
+        dataFetchingEnvironment.getPersonalValueFromDataLoader("MangaDataLoader", mangaId)
 }
 
 class CategoryMetaType(
@@ -60,14 +61,10 @@ class CategoryMetaType(
     override val value: String,
     val categoryId: Int,
 ) : MetaType {
-    constructor(row: ResultRow) : this(
-        key = row[CategoryMetaTable.key],
-        value = row[CategoryMetaTable.value],
-        categoryId = row[CategoryMetaTable.ref].value,
-    )
+    constructor(meta: UserCategoryMeta) : this(meta.key, meta.value, meta.categoryId)
 
     fun category(dataFetchingEnvironment: DataFetchingEnvironment): CompletableFuture<CategoryType> =
-        dataFetchingEnvironment.getValueFromDataLoader<Int, CategoryType>("CategoryDataLoader", categoryId)
+        dataFetchingEnvironment.getPersonalValueFromDataLoader("CategoryDataLoader", categoryId)
 }
 
 class SourceMetaType(

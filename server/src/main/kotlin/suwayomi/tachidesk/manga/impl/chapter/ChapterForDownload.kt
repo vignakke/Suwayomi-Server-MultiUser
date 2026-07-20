@@ -61,7 +61,6 @@ fun updateChapterPersistence(
             logger.debug { "use page count of downloaded chapter" }
             ChapterTable.update({ ChapterTable.id eq chapterId }) {
                 it[pageCount] = downloadPageCount
-                it[ChapterTable.lastPageRead] = lastPageRead.coerceAtMost(downloadPageCount - 1).coerceAtLeast(0)
             }
             needsUpdate = true
         }
@@ -108,7 +107,6 @@ suspend fun refreshChapterPageList(
 
             ChapterTable.update({ ChapterTable.id eq chapterId }) {
                 it[pageCount] = pageList.size
-                it[lastPageRead] = chapterEntry[ChapterTable.lastPageRead].coerceAtMost(pageList.size - 1).coerceAtLeast(0)
             }
         }
         pageList.size

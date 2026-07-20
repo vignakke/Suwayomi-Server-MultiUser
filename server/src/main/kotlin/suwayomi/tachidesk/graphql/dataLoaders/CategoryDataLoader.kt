@@ -11,73 +11,69 @@ import com.expediagroup.graphql.dataloader.KotlinDataLoader
 import graphql.GraphQLContext
 import org.dataloader.DataLoader
 import org.dataloader.DataLoaderFactory
-import org.jetbrains.exposed.v1.core.Slf4jSqlDebugLogger
-import org.jetbrains.exposed.v1.core.inList
-import org.jetbrains.exposed.v1.jdbc.selectAll
-import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import org.dataloader.DataLoaderOptions
+import suwayomi.tachidesk.graphql.cache.CustomCacheMap
+import suwayomi.tachidesk.graphql.server.authenticatedUser
 import suwayomi.tachidesk.graphql.types.CategoryNodeList
 import suwayomi.tachidesk.graphql.types.CategoryNodeList.Companion.toNodeList
 import suwayomi.tachidesk.graphql.types.CategoryType
-import suwayomi.tachidesk.manga.model.table.CategoryMangaTable
-import suwayomi.tachidesk.manga.model.table.CategoryTable
+import suwayomi.tachidesk.manga.impl.user.UserCategories
 import suwayomi.tachidesk.server.JavalinSetup.future
 
-class CategoryDataLoader : KotlinDataLoader<Int, CategoryType> {
+class CategoryDataLoader : KotlinDataLoader<PersonalDataLoaderKey<Int>, CategoryType> {
     override val dataLoaderName = "CategoryDataLoader"
 
-    override fun getDataLoader(graphQLContext: GraphQLContext): DataLoader<Int, CategoryType> =
-        DataLoaderFactory.newDataLoader { ids ->
+    override fun getDataLoader(graphQLContext: GraphQLContext): DataLoader<PersonalDataLoaderKey<Int>, CategoryType> =
+        DataLoaderFactory.newDataLoader { keys ->
             future {
-                transaction {
-                    addLogger(Slf4jSqlDebugLogger)
-                    val categories =
-                        CategoryTable
-                            .selectAll()
-                            .where { CategoryTable.id inList ids }
-                            .map { CategoryType(it) }
-                            .associateBy { it.id }
-                    ids.map { categories[it] }
-                }
+                val categories = UserCategories()
+                val byKey =
+                    keys
+                        .groupBy { it.user }
+                        .flatMap { (user, userKeys) ->
+                            val byId = categories.list(user).associateBy { it.id }
+                            userKeys.mapNotNull { key -> byId[key.value]?.let { key to CategoryType(it) } }
+                        }.toMap()
+                keys.map(byKey::get)
             }
         }
 }
 
-class CategoryForIdsDataLoader : KotlinDataLoader<List<Int>, CategoryNodeList> {
+class CategoryForIdsDataLoader : KotlinDataLoader<PersonalDataLoaderKey<List<Int>>, CategoryNodeList> {
     override val dataLoaderName = "CategoryForIdsDataLoader"
 
-    override fun getDataLoader(graphQLContext: GraphQLContext): DataLoader<List<Int>, CategoryNodeList> =
-        DataLoaderFactory.newDataLoader { categoryIds ->
-            future {
-                transaction {
-                    addLogger(Slf4jSqlDebugLogger)
-                    val ids = categoryIds.flatten().distinct()
-                    val categories = CategoryTable.selectAll().where { CategoryTable.id inList ids }.map { CategoryType(it) }
-                    categoryIds.map { categoryIds ->
-                        categories.filter { it.id in categoryIds }.toNodeList()
-                    }
+    override fun getDataLoader(graphQLContext: GraphQLContext): DataLoader<PersonalDataLoaderKey<List<Int>>, CategoryNodeList> =
+        DataLoaderFactory.newDataLoader(
+            { keys ->
+                future {
+                    val repository = UserCategories()
+                    val categoriesByUser =
+                        keys.map { it.user }.distinct().associateWith { repository.list(it).associateBy { item -> item.id } }
+                    keys.map { key -> key.value.mapNotNull { categoriesByUser.getValue(key.user)[it]?.let(::CategoryType) }.toNodeList() }
                 }
-            }
-        }
+            },
+            DataLoaderOptions.newOptions().setCacheMap(CustomCacheMap<PersonalDataLoaderKey<List<Int>>, CategoryNodeList>()).build(),
+        )
 }
 
-class CategoriesForMangaDataLoader : KotlinDataLoader<Int, CategoryNodeList> {
+class CategoriesForMangaDataLoader : KotlinDataLoader<PersonalDataLoaderKey<Int>, CategoryNodeList> {
     override val dataLoaderName = "CategoriesForMangaDataLoader"
 
-    override fun getDataLoader(graphQLContext: GraphQLContext): DataLoader<Int, CategoryNodeList> =
-        DataLoaderFactory.newDataLoader<Int, CategoryNodeList> { ids ->
+    override fun getDataLoader(graphQLContext: GraphQLContext): DataLoader<PersonalDataLoaderKey<Int>, CategoryNodeList> =
+        DataLoaderFactory.newDataLoader { keys ->
             future {
-                transaction {
-                    addLogger(Slf4jSqlDebugLogger)
-                    val itemsByRef =
-                        CategoryMangaTable
-                            .innerJoin(CategoryTable)
-                            .selectAll()
-                            .where { CategoryMangaTable.manga inList ids }
-                            .map { Pair(it[CategoryMangaTable.manga].value, CategoryType(it)) }
-                            .groupBy { it.first }
-                            .mapValues { it.value.map { pair -> pair.second } }
-                    ids.map { (itemsByRef[it] ?: emptyList()).toNodeList() }
-                }
+                val repository = UserCategories()
+                val byKey =
+                    keys
+                        .groupBy { it.user }
+                        .flatMap { (user, userKeys) ->
+                            val categories = repository.list(user).associateBy { it.id }
+                            val categoryIds = repository.categoryIds(user, userKeys.map { it.value })
+                            userKeys.map { key ->
+                                key to categoryIds.getValue(key.value).mapNotNull { categories[it]?.let(::CategoryType) }.toNodeList()
+                            }
+                        }.toMap()
+                keys.map { byKey.getValue(it) }
             }
         }
 }
